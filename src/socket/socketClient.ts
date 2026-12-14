@@ -7,7 +7,8 @@ let socketInstance: Socket | null = null;
  * or an empty string for same-origin full-stack deployments.
  */
 export function getServerBaseUrl(): string {
-  const configured = import.meta.env.VITE_SIGNALING_URL;
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const configured = env?.VITE_SIGNALING_URL;
   if (typeof configured === 'string' && configured.trim().length > 0) {
     return configured.trim().replace(/\/+$/, '');
   }

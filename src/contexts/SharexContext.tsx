@@ -8,8 +8,44 @@ import React, {
   useState,
 } from 'react';
 import { toast } from 'sonner';
+import { fetchIceConfig } from '../api/httpClient';
 import { generateLocalIdentity, type LocalIdentity } from '../crypto/e2ee';
-import { emitWithAck, getApiUrl, getSocket } from '../socket/socketClient';
+import { emitWithAck, getSocket } from '../socket/socketClient';
+import { useAppDispatch, useAppSelector } from '../store';
+import {
+  patchDirectMedia,
+  removeRemoteSharedFs,
+  resetRemoteFilesystemState,
+  setActiveDirectPreviewKey,
+  setLocalSharedFs as setLocalSharedFsAction,
+  setRemoteSharedFs as setRemoteSharedFsAction,
+  upsertDirectMedia,
+  type DirectMediaEntry,
+} from '../store/filesystemSlice';
+import {
+  removePeerLink,
+  resetRoomSession,
+  setHasTurnConfigured as setHasTurnConfiguredAction,
+  setNearbyRooms as setNearbyRoomsAction,
+  setPendingApprovalCode as setPendingApprovalCodeAction,
+  setRoom as setRoomAction,
+  setSelfPeerId as setSelfPeerIdAction,
+  setSocketConnected as setSocketConnectedAction,
+  setWakeLockActive as setWakeLockActiveAction,
+  upsertPeerLink,
+} from '../store/roomSlice';
+import {
+  SETTINGS_STORAGE_KEY,
+  mergeSettings,
+  setTrustedDevices as setTrustedDevicesAction,
+} from '../store/settingsSlice';
+import {
+  addNote,
+  clearAllNotes,
+  clearAllTransfers,
+  patchTransfer,
+  upsertTransfer,
+} from '../store/transfersSlice';
 import type {
   CommandResult,
   EncryptedNote,
@@ -27,45 +63,19 @@ import { executeSandboxedCommand } from '../utils/commandEngine';
 import {
   buildSharedFsFromFiles,
   getOrCreatePersistentDeviceId,
-  loadTrustedDevices,
   saveTrustedDevices,
 } from '../utils/deviceIdentity';
 import {
   detectDeviceType,
-  generateDefaultDeviceName,
+  getFileCategory,
   normalizeRoomCode,
   sanitizeFilename,
 } from '../utils/protocol';
 import { PeerManager } from '../webrtc/peerManager';
 
-const SETTINGS_STORAGE_KEY = 'sharex:settings:v2';
-
 type LocalFileSource =
   | { kind: 'file'; file: File }
   | { kind: 'handle'; handle: FileSystemFileHandle };
-
-function loadInitialSettings(): SharexSettings {
-  const fallback: SharexSettings = {
-    deviceName: generateDefaultDeviceName(),
-    autoAcceptTransfers: true,
-    requireHostApproval: true, // Ask connection auth for new devices; already-trusted devices auto-connect!
-    discoverableOnNetwork: true,
-    allowRemoteCommands: true,
-    showTechnicalDetails: false,
-  };
-  try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<SharexSettings>;
-    return {
-      ...fallback,
-      ...parsed,
-      deviceName: (parsed.deviceName || fallback.deviceName).slice(0, 40),
-    };
-  } catch {
-    return fallback;
-  }
-}
 
 async function indexDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
@@ -149,6 +159,8 @@ export interface SharexContextValue {
   trustedDevices: TrustedDeviceRecord[];
   localSharedFs: SharedFsIndex | null;
   remoteSharedFs: Record<string, SharedFsIndex | null>;
+  directMediaCache: Record<string, DirectMediaEntry>;
+  activeDirectPreviewKey: string | null;
   canWriteLocalFs: boolean;
   settings: SharexSettings;
   hasTurnConfigured: boolean;
@@ -180,6 +192,8 @@ export interface SharexContextValue {
   mountLocalFiles: (files: File[], rootName?: string) => Promise<void>;
   unmountLocalFs: () => Promise<void>;
   requestRemoteFile: (peerId: string, entryId: string, fileName: string) => Promise<void>;
+  openDirectMedia: (target: 'local' | string, entry: SharedFsEntry) => Promise<void>;
+  closeDirectMedia: () => void;
   saveBlobToMountedFolder: (blob: Blob, fileName: string) => Promise<boolean>;
   runConsoleCommand: (targetPeerId: string | 'local', command: string, cwd: string) => Promise<CommandResult>;
   getShareUrl: () => string;
@@ -188,27 +202,37 @@ export interface SharexContextValue {
 const SharexContext = createContext<SharexContextValue | null>(null);
 
 export function SharexProvider({ children }: { children: React.ReactNode }) {
+  const dispatch = useAppDispatch();
+
+  // Redux-backed domain state
+  const socketConnected = useAppSelector((s) => s.room.socketConnected);
+  const room = useAppSelector((s) => s.room.room);
+  const selfPeerId = useAppSelector((s) => s.room.selfPeerId);
+  const pendingApprovalCode = useAppSelector((s) => s.room.pendingApprovalCode);
+  const peerLinks = useAppSelector((s) => s.room.peerLinks);
+  const nearbyRooms = useAppSelector((s) => s.room.nearbyRooms);
+  const hasTurnConfigured = useAppSelector((s) => s.room.hasTurnConfigured);
+  const wakeLockActive = useAppSelector((s) => s.room.wakeLockActive);
+
+  const transfers = useAppSelector((s) => s.transfers.items);
+  const notes = useAppSelector((s) => s.transfers.notes);
+
+  const localSharedFs = useAppSelector((s) => s.filesystem.localSharedFs);
+  const remoteSharedFs = useAppSelector((s) => s.filesystem.remoteSharedFs);
+  const directMediaCache = useAppSelector((s) => s.filesystem.directMediaCache);
+  const activeDirectPreviewKey = useAppSelector((s) => s.filesystem.activeDirectPreviewKey);
+
+  const settings = useAppSelector((s) => s.settings.settings);
+  const trustedDevices = useAppSelector((s) => s.settings.trustedDevices);
+
+  // Ephemeral crypto / hardware references kept local to provider
   const [deviceId] = useState<string>(() => getOrCreatePersistentDeviceId());
-  const [socketConnected, setSocketConnected] = useState(false);
   const [identity, setIdentity] = useState<LocalIdentity | null>(null);
-  const [room, setRoom] = useState<RoomSnapshot | null>(null);
-  const [selfPeerId, setSelfPeerId] = useState<string | null>(null);
-  const [pendingApprovalCode, setPendingApprovalCode] = useState<string | null>(null);
-  const [peerLinks, setPeerLinks] = useState<Record<string, PeerLinkState>>({});
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
-  const [notes, setNotes] = useState<EncryptedNote[]>([]);
-  const [nearbyRooms, setNearbyRooms] = useState<NearbyRoomInfo[]>([]);
-  const [trustedDevices, setTrustedDevices] = useState<TrustedDeviceRecord[]>(loadTrustedDevices);
-  const [localSharedFs, setLocalSharedFs] = useState<SharedFsIndex | null>(null);
-  const [remoteSharedFs, setRemoteSharedFs] = useState<Record<string, SharedFsIndex | null>>({});
   const [canWriteLocalFs, setCanWriteLocalFs] = useState(false);
-  const [settings, setSettings] = useState<SharexSettings>(loadInitialSettings);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
   ]);
-  const [hasTurnConfigured, setHasTurnConfigured] = useState(false);
-  const [wakeLockActive, setWakeLockActive] = useState(false);
 
   const peerManagerRef = useRef<PeerManager | null>(null);
   const expectedHostFpRef = useRef<string | undefined>(undefined);
@@ -219,6 +243,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   const localFsSourcesRef = useRef<Map<string, LocalFileSource>>(new Map());
   const localDirHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
   const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const directMediaCacheRef = useRef(directMediaCache);
 
   const identityRef = useRef<LocalIdentity | null>(null);
   const identityPromiseRef = useRef<Promise<LocalIdentity> | null>(null);
@@ -230,6 +255,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   transfersRef.current = transfers;
   trustedDevicesRef.current = trustedDevices;
   localFsIndexRef.current = localSharedFs;
+  directMediaCacheRef.current = directMediaCache;
   roomRef.current = room;
   selfPeerIdRef.current = selfPeerId;
   peerLinksRef.current = peerLinks;
@@ -260,27 +286,28 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     saveTrustedDevices(trustedDevices);
   }, [trustedDevices]);
 
+  // Fetch ICE/TURN configuration through Axios API client
   useEffect(() => {
     let active = true;
     void ensureIdentityReady();
-    void fetch(getApiUrl('/api/ice-config'))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        if (Array.isArray(data.iceServers)) setIceServers(data.iceServers);
-        setHasTurnConfigured(Boolean(data.hasTurnConfigured));
-      })
-      .catch(() => {});
+    void fetchIceConfig().then((data) => {
+      if (!active || !data) return;
+      setIceServers(data.iceServers);
+      dispatch(setHasTurnConfiguredAction(data.hasTurnConfigured));
+    });
 
     return () => {
       active = false;
     };
-  }, [ensureIdentityReady]);
+  }, [ensureIdentityReady, dispatch]);
 
   useEffect(() => {
     return () => {
       for (const tx of transfersRef.current) {
         if (tx.blobUrl) URL.revokeObjectURL(tx.blobUrl);
+      }
+      for (const entry of Object.values(directMediaCacheRef.current)) {
+        if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
       }
       peerManagerRef.current?.destroy();
     };
@@ -300,7 +327,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         .request('screen')
         .then((sentinel) => {
           wakeLockSentinelRef.current = sentinel;
-          setWakeLockActive(true);
+          dispatch(setWakeLockActiveAction(true));
         })
         .catch(() => {});
     } else if (!hasActiveTransfers && wakeLockSentinelRef.current) {
@@ -309,10 +336,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {})
         .finally(() => {
           wakeLockSentinelRef.current = null;
-          setWakeLockActive(false);
+          dispatch(setWakeLockActiveAction(false));
         });
     }
-  }, [hasActiveTransfers]);
+  }, [hasActiveTransfers, dispatch]);
 
   const cleanupRoomState = useCallback(() => {
     peerManagerRef.current?.destroy();
@@ -320,15 +347,17 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     for (const tx of transfersRef.current) {
       if (tx.blobUrl) URL.revokeObjectURL(tx.blobUrl);
     }
-    setRoom(null);
-    setSelfPeerId(null);
-    setPendingApprovalCode(null);
-    setPeerLinks({});
-    setTransfers([]);
-    setNotes([]);
-    setRemoteSharedFs({});
+    for (const entry of Object.values(directMediaCacheRef.current)) {
+      if (entry.target !== 'local' && entry.blobUrl) {
+        URL.revokeObjectURL(entry.blobUrl);
+      }
+    }
+    dispatch(resetRoomSession());
+    dispatch(clearAllTransfers());
+    dispatch(clearAllNotes());
+    dispatch(resetRemoteFilesystemState());
     expectedHostFpRef.current = undefined;
-  }, []);
+  }, [dispatch]);
 
   const ensurePeerManager = useCallback(
     (localPeerId: string, currentIdentity: LocalIdentity) => {
@@ -342,47 +371,86 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         expectedHostFingerprint: expectedHostFpRef.current,
         callbacks: {
           onPeerLinkChange: (peerId, state) => {
-            setPeerLinks((prev) => ({ ...prev, [peerId]: state }));
+            dispatch(upsertPeerLink({ peerId, link: state }));
           },
           onTransferUpsert: (item) => {
-            setTransfers((prev) => {
-              const exists = prev.some((t) => t.id === item.id);
-              if (exists) {
-                return prev.map((t) => (t.id === item.id ? { ...t, ...item } : t));
-              }
-              return [item, ...prev];
-            });
+            dispatch(upsertTransfer(item));
             if (item.direction === 'incoming' && item.status === 'awaiting_approval') {
               toast.info(`${item.senderName} wants to send ${item.fileName}`);
             }
           },
           onTransferPatch: (transferId, patch) => {
-            setTransfers((prev) =>
-              prev.map((t) => {
-                if (t.id !== transferId) return t;
-                const updated = { ...t, ...patch };
-                if (patch.status === 'completed' && t.status !== 'completed') {
-                  toast.success(
-                    t.direction === 'incoming'
-                      ? `Received ${t.fileName}`
-                      : `Sent ${t.fileName} to ${t.receiverName}`
-                  );
-                } else if (patch.status === 'failed' && t.status !== 'failed') {
-                  toast.error(patch.errorMessage || `Transfer failed: ${t.fileName}`);
-                }
-                return updated;
-              })
-            );
+            const existing = transfersRef.current.find((t) => t.id === transferId);
+            if (existing) {
+              if (patch.status === 'completed' && existing.status !== 'completed') {
+                toast.success(
+                  existing.direction === 'incoming'
+                    ? `Received ${existing.fileName}`
+                    : `Sent ${existing.fileName} to ${existing.receiverName}`
+                );
+              } else if (patch.status === 'failed' && existing.status !== 'failed') {
+                toast.error(patch.errorMessage || `Transfer failed: ${existing.fileName}`);
+              }
+            }
+            dispatch(patchTransfer({ id: transferId, patch }));
           },
           onNoteReceived: (note) => {
-            setNotes((prev) => [note, ...prev]);
+            dispatch(addNote(note));
             toast.success(`Encrypted note received from ${note.peerName}`);
           },
           onRemoteFsUpdated: (peerId, fsIndex) => {
-            setRemoteSharedFs((prev) => ({ ...prev, [peerId]: fsIndex }));
+            dispatch(setRemoteSharedFsAction({ peerId, index: fsIndex }));
             if (fsIndex) {
               toast.info(`Shared folder "${fsIndex.rootName}" is now browsable`);
             }
+          },
+          onDirectMediaProgress: (peerId, entryId, bytesLoaded, totalBytes) => {
+            const cacheKey = `${peerId}:${entryId}`;
+            const progress =
+              totalBytes > 0 ? Math.min(99, Math.round((bytesLoaded / totalBytes) * 100)) : 0;
+            dispatch(
+              patchDirectMedia({
+                cacheKey,
+                patch: {
+                  status: 'loading',
+                  bytesLoaded,
+                  progress,
+                },
+              })
+            );
+          },
+          onDirectMediaReady: (peerId, entryId, blob, blobUrl) => {
+            const cacheKey = `${peerId}:${entryId}`;
+            const previous = directMediaCacheRef.current[cacheKey];
+            if (previous?.blobUrl && previous.blobUrl !== blobUrl) {
+              URL.revokeObjectURL(previous.blobUrl);
+            }
+            dispatch(
+              patchDirectMedia({
+                cacheKey,
+                patch: {
+                  status: 'ready',
+                  progress: 100,
+                  bytesLoaded: blob.size,
+                  blob,
+                  blobUrl,
+                  errorMessage: undefined,
+                },
+              })
+            );
+          },
+          onDirectMediaError: (peerId, entryId, message) => {
+            const cacheKey = `${peerId}:${entryId}`;
+            dispatch(
+              patchDirectMedia({
+                cacheKey,
+                patch: {
+                  status: 'error',
+                  errorMessage: message,
+                },
+              })
+            );
+            toast.error(message);
           },
           getLocalFsIndex: () => localFsIndexRef.current,
           resolveLocalFsFile: async (entryId) => {
@@ -407,7 +475,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
               const { index, sources } = await indexDirectoryHandle(rootDir);
               localFsSourcesRef.current = sources;
               localFsIndexRef.current = index;
-              setLocalSharedFs(index);
+              dispatch(setLocalSharedFsAction(index));
               await peerManagerRef.current?.broadcastSharedFsIndex(index);
             };
 
@@ -474,7 +542,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
               sendClip: async (text) => {
                 if (!peerManagerRef.current) return false;
                 const sent = await peerManagerRef.current.sendEncryptedNote(fromPeerId, text);
-                setNotes((prev) => [sent, ...prev]);
+                dispatch(addNote(sent));
                 return true;
               },
             });
@@ -486,7 +554,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       peerManagerRef.current = manager;
       return manager;
     },
-    [iceServers]
+    [iceServers, dispatch]
   );
 
   useEffect(() => {
@@ -498,11 +566,11 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const socket = getSocket();
 
-    const onConnect = () => setSocketConnected(true);
-    const onDisconnect = () => setSocketConnected(false);
+    const onConnect = () => dispatch(setSocketConnectedAction(true));
+    const onDisconnect = () => dispatch(setSocketConnectedAction(false));
 
     const onRoomUpdated = ({ room: updatedRoom }: { room: RoomSnapshot }) => {
-      setRoom(updatedRoom);
+      dispatch(setRoomAction(updatedRoom));
     };
 
     const onPeerJoined = ({
@@ -521,16 +589,13 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
 
     const onPeerLeft = ({ peerId }: { peerId: string }) => {
       peerManagerRef.current?.removePeer(peerId);
-      setPeerLinks((prev) => {
-        const next = { ...prev };
-        delete next[peerId];
-        return next;
-      });
-      setRemoteSharedFs((prev) => {
-        const next = { ...prev };
-        delete next[peerId];
-        return next;
-      });
+      for (const entry of Object.values(directMediaCacheRef.current)) {
+        if (entry.target === peerId && entry.blobUrl) {
+          URL.revokeObjectURL(entry.blobUrl);
+        }
+      }
+      dispatch(removePeerLink(peerId));
+      dispatch(removeRemoteSharedFs(peerId));
     };
 
     const onApprovalRequested = ({
@@ -541,7 +606,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       room?: RoomSnapshot;
     }) => {
       if (updatedRoom) {
-        setRoom(updatedRoom);
+        dispatch(setRoomAction(updatedRoom));
       }
       toast.info(`${pendingPeer.deviceName} is requesting connection authorization`);
     };
@@ -553,14 +618,14 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       room: RoomSnapshot;
       selfPeerId: string;
     }) => {
-      setPendingApprovalCode(null);
-      setSelfPeerId(myId);
-      setRoom(joinedRoom);
+      dispatch(setPendingApprovalCodeAction(null));
+      dispatch(setSelfPeerIdAction(myId));
+      dispatch(setRoomAction(joinedRoom));
       toast.success('Connection authorized — secure channel ready');
     };
 
     const onRejected = ({ message }: { message: string }) => {
-      setPendingApprovalCode(null);
+      dispatch(setPendingApprovalCodeAction(null));
       toast.error(message || 'Your connection request was declined.');
     };
 
@@ -585,7 +650,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     socket.on('room:kicked', onKicked);
     socket.on('room:ended', onEnded);
 
-    if (socket.connected) setSocketConnected(true);
+    if (socket.connected) dispatch(setSocketConnectedAction(true));
 
     return () => {
       socket.off('connect', onConnect);
@@ -599,7 +664,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       socket.off('room:kicked', onKicked);
       socket.off('room:ended', onEnded);
     };
-  }, [cleanupRoomState]);
+  }, [cleanupRoomState, dispatch]);
 
   const createRoom = useCallback(async (): Promise<RoomSnapshot> => {
     const id = await ensureIdentityReady();
@@ -629,10 +694,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       throw new Error(res.message || 'Could not create transfer room.');
     }
 
-    setSelfPeerId(res.selfPeerId);
-    setRoom(res.room);
+    dispatch(setSelfPeerIdAction(res.selfPeerId));
+    dispatch(setRoomAction(res.room));
     return res.room;
-  }, [deviceId, ensureIdentityReady, cleanupRoomState]);
+  }, [deviceId, ensureIdentityReady, cleanupRoomState, dispatch]);
 
   const joinRoom = useCallback(
     async (params: {
@@ -675,14 +740,14 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (res.status === 'pending' && res.roomCode) {
-        setPendingApprovalCode(res.roomCode);
-        setSelfPeerId(res.selfPeerId || null);
+        dispatch(setPendingApprovalCodeAction(res.roomCode));
+        dispatch(setSelfPeerIdAction(res.selfPeerId || null));
         return { status: 'pending', roomCode: res.roomCode };
       }
 
       if (res.room && res.selfPeerId) {
-        setSelfPeerId(res.selfPeerId);
-        setRoom(res.room);
+        dispatch(setSelfPeerIdAction(res.selfPeerId));
+        dispatch(setRoomAction(res.room));
         if (res.autoApproved) {
           toast.success('Recognized trusted device — connected automatically');
         }
@@ -691,7 +756,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
 
       throw new Error('Unexpected join response from server.');
     },
-    [deviceId, ensureIdentityReady, cleanupRoomState]
+    [deviceId, ensureIdentityReady, cleanupRoomState, dispatch]
   );
 
   const leaveRoom = useCallback(async () => {
@@ -707,36 +772,43 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     toast.info('Session ended');
   }, [cleanupRoomState]);
 
-  const approvePendingPeer = useCallback(async (peerId: string, rememberDevice = true) => {
-    const res = await emitWithAck<{ ok: boolean; peer?: PeerInfo; message?: string }>(
-      getSocket(),
-      'room:approve',
-      { peerId, rememberDevice }
-    );
-    if (!res.ok) {
-      toast.error(res.message || 'Could not approve device.');
-      return;
-    }
+  const approvePendingPeer = useCallback(
+    async (peerId: string, rememberDevice = true) => {
+      const res = await emitWithAck<{ ok: boolean; peer?: PeerInfo; message?: string }>(
+        getSocket(),
+        'room:approve',
+        { peerId, rememberDevice }
+      );
+      if (!res.ok) {
+        toast.error(res.message || 'Could not approve device.');
+        return;
+      }
 
-    if (rememberDevice && res.peer) {
-      const approvedPeer = res.peer;
-      setTrustedDevices((prev) => {
-        const filtered = prev.filter((d) => d.deviceId !== approvedPeer.deviceId);
-        return [
-          {
-            deviceId: approvedPeer.deviceId,
-            deviceName: approvedPeer.deviceName,
-            deviceType: approvedPeer.deviceType,
-            trustedAt: Date.now(),
-          },
-          ...filtered,
-        ];
-      });
-      toast.success(`${approvedPeer.deviceName} approved and remembered for direct future connections`);
-    } else if (res.peer) {
-      toast.success(`${res.peer.deviceName} approved for this session`);
-    }
-  }, []);
+      if (rememberDevice && res.peer) {
+        const approvedPeer = res.peer;
+        const filtered = trustedDevicesRef.current.filter(
+          (d) => d.deviceId !== approvedPeer.deviceId
+        );
+        dispatch(
+          setTrustedDevicesAction([
+            {
+              deviceId: approvedPeer.deviceId,
+              deviceName: approvedPeer.deviceName,
+              deviceType: approvedPeer.deviceType,
+              trustedAt: Date.now(),
+            },
+            ...filtered,
+          ])
+        );
+        toast.success(
+          `${approvedPeer.deviceName} approved and remembered for direct future connections`
+        );
+      } else if (res.peer) {
+        toast.success(`${res.peer.deviceName} approved for this session`);
+      }
+    },
+    [dispatch]
+  );
 
   const rejectPendingPeer = useCallback(async (peerId: string) => {
     const res = await emitWithAck<{ ok: boolean; message?: string }>(getSocket(), 'room:reject', {
@@ -748,7 +820,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   const revokeTrustedDevice = useCallback(
     async (targetDeviceId: string) => {
       const updated = trustedDevicesRef.current.filter((d) => d.deviceId !== targetDeviceId);
-      setTrustedDevices(updated);
+      dispatch(setTrustedDevicesAction(updated));
       if (isHost && room) {
         await emitWithAck(getSocket(), 'room:trusted-update', {
           trustedDeviceIds: updated.map((d) => d.deviceId),
@@ -756,7 +828,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       }
       toast.info('Device trust removed — it will require approval on future connections');
     },
-    [isHost, room]
+    [isHost, room, dispatch]
   );
 
   const kickPeer = useCallback(async (peerId: string) => {
@@ -781,7 +853,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
 
   const updateSettings = useCallback(
     async (patch: Partial<SharexSettings>) => {
-      setSettings((prev) => ({ ...prev, ...patch }));
+      dispatch(mergeSettings(patch));
       const socket = getSocket();
 
       if (patch.deviceName && room) {
@@ -803,7 +875,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         }).catch(() => {});
       }
     },
-    [room, isHost]
+    [room, isHost, dispatch]
   );
 
   const refreshNearbyRooms = useCallback(async () => {
@@ -815,9 +887,9 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       {}
     ).catch(() => ({ ok: false, rooms: [] }));
     if (res.ok && Array.isArray(res.rooms)) {
-      setNearbyRooms(res.rooms);
+      dispatch(setNearbyRoomsAction(res.rooms));
     }
-  }, []);
+  }, [dispatch]);
 
   const sendFiles = useCallback(async (files: File[], targetPeerIds: string[]) => {
     const manager = peerManagerRef.current;
@@ -871,28 +943,39 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     peerManagerRef.current?.cancelTransfer(transferId);
   }, []);
 
-  const sendNote = useCallback(async (text: string, targetPeerIds: string[]) => {
-    const manager = peerManagerRef.current;
-    if (!manager || targetPeerIds.length === 0) {
-      toast.error('Connect a device first to send an encrypted note.');
-      return;
-    }
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    for (const peerId of targetPeerIds) {
-      const sent = await manager.sendEncryptedNote(peerId, trimmed);
-      setNotes((prev) => [sent, ...prev]);
-    }
-    toast.success('Encrypted note sent');
-  }, []);
+  const sendNote = useCallback(
+    async (text: string, targetPeerIds: string[]) => {
+      const manager = peerManagerRef.current;
+      if (!manager || targetPeerIds.length === 0) {
+        toast.error('Connect a device first to send an encrypted note.');
+        return;
+      }
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      for (const peerId of targetPeerIds) {
+        const sent = await manager.sendEncryptedNote(peerId, trimmed);
+        dispatch(addNote(sent));
+      }
+      toast.success('Encrypted note sent');
+    },
+    [dispatch]
+  );
 
   // Two-Way Shared File System Operations
+  const revokeLocalDirectMediaCache = useCallback(() => {
+    for (const entry of Object.values(directMediaCacheRef.current)) {
+      if (entry.target === 'local' && entry.blobUrl) {
+        URL.revokeObjectURL(entry.blobUrl);
+      }
+    }
+  }, []);
+
   const mountLocalDirectory = useCallback(async (): Promise<boolean> => {
     const win = window as Window & {
       showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
     };
     if (typeof win.showDirectoryPicker !== 'function') {
-      return false; // Caller triggers universal folder/file input fallback
+      return false;
     }
 
     try {
@@ -906,13 +989,14 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         writable = false;
       }
 
+      revokeLocalDirectMediaCache();
       const { index, sources } = await indexDirectoryHandle(handle);
       index.writable = writable;
       localDirHandleRef.current = writable ? handle : null;
       localFsSourcesRef.current = sources;
       localFsIndexRef.current = index;
       setCanWriteLocalFs(writable);
-      setLocalSharedFs(index);
+      dispatch(setLocalSharedFsAction(index));
 
       await peerManagerRef.current?.broadcastSharedFsIndex(index);
       toast.success(`Sharing folder "${index.rootName}" (${sources.size} files)`);
@@ -921,35 +1005,42 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       if (err instanceof DOMException && err.name === 'AbortError') return true;
       return false;
     }
-  }, []);
+  }, [dispatch, revokeLocalDirectMediaCache]);
 
-  const mountLocalFiles = useCallback(async (files: File[], rootName?: string) => {
-    if (files.length === 0) return;
-    const { index, pathById } = buildSharedFsFromFiles(files, rootName || 'Shared Folder');
-    const sources = new Map<string, LocalFileSource>();
-    for (const [entryId, fileIdx] of pathById.entries()) {
-      const f = files[fileIdx];
-      if (f) sources.set(entryId, { kind: 'file', file: f });
-    }
-    localDirHandleRef.current = null;
-    localFsSourcesRef.current = sources;
-    localFsIndexRef.current = index;
-    setCanWriteLocalFs(false);
-    setLocalSharedFs(index);
+  const mountLocalFiles = useCallback(
+    async (files: File[], rootName?: string) => {
+      if (files.length === 0) return;
+      revokeLocalDirectMediaCache();
+      const { index, pathById } = buildSharedFsFromFiles(files, rootName || 'Shared Folder');
+      const sources = new Map<string, LocalFileSource>();
+      for (const [entryId, fileIdx] of pathById.entries()) {
+        const f = files[fileIdx];
+        if (f) sources.set(entryId, { kind: 'file', file: f });
+      }
+      localDirHandleRef.current = null;
+      localFsSourcesRef.current = sources;
+      localFsIndexRef.current = index;
+      setCanWriteLocalFs(false);
+      dispatch(setLocalSharedFsAction(index));
 
-    await peerManagerRef.current?.broadcastSharedFsIndex(index);
-    toast.success(`Shared "${index.rootName}" (${sources.size} ${sources.size === 1 ? 'file' : 'files'})`);
-  }, []);
+      await peerManagerRef.current?.broadcastSharedFsIndex(index);
+      toast.success(
+        `Shared "${index.rootName}" (${sources.size} ${sources.size === 1 ? 'file' : 'files'})`
+      );
+    },
+    [dispatch, revokeLocalDirectMediaCache]
+  );
 
   const unmountLocalFs = useCallback(async () => {
+    revokeLocalDirectMediaCache();
     localDirHandleRef.current = null;
     localFsSourcesRef.current = new Map();
     localFsIndexRef.current = null;
     setCanWriteLocalFs(false);
-    setLocalSharedFs(null);
+    dispatch(setLocalSharedFsAction(null));
     await peerManagerRef.current?.broadcastSharedFsIndex(null);
     toast.info('Local folder sharing stopped');
-  }, []);
+  }, [dispatch, revokeLocalDirectMediaCache]);
 
   const requestRemoteFile = useCallback(
     async (peerId: string, entryId: string, fileName: string) => {
@@ -960,13 +1051,139 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         await manager.requestRemoteFile(peerId, entryId);
-        toast.info(`Requesting ${fileName}...`);
+        toast.info(`Pulling ${fileName}...`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Unable to request file.');
       }
     },
     []
   );
+
+  // Instant Direct Access Media Streaming (Watch videos & view images without pulling!)
+  const openDirectMedia = useCallback(
+    async (target: 'local' | string, entry: SharedFsEntry): Promise<void> => {
+      if (entry.kind !== 'file') return;
+      const cacheKey = `${target}:${entry.id}`;
+      const category = getFileCategory(entry.mimeType, entry.name);
+      const sourceLabel =
+        target === 'local'
+          ? settingsRef.current.deviceName
+          : roomRef.current?.peers.find((p) => p.id === target)?.deviceName || 'Remote device';
+
+      // Open the viewer immediately
+      dispatch(setActiveDirectPreviewKey(cacheKey));
+
+      const cached = directMediaCacheRef.current[cacheKey];
+      if (cached && cached.status === 'ready' && cached.blobUrl) {
+        return; // Instant 0ms playback from Redux memory cache!
+      }
+      if (cached && cached.status === 'loading') {
+        return; // Already streaming in-flight
+      }
+
+      if (target === 'local') {
+        dispatch(
+          upsertDirectMedia({
+            cacheKey,
+            target: 'local',
+            entryId: entry.id,
+            fileName: entry.name,
+            fileSize: entry.size,
+            fileType: entry.mimeType,
+            category,
+            sourceLabel,
+            status: 'loading',
+            progress: 10,
+            bytesLoaded: 0,
+          })
+        );
+        try {
+          const source = localFsSourcesRef.current.get(entry.id);
+          if (!source) {
+            throw new Error('This file is no longer mounted in your shared folder.');
+          }
+          const file = source.kind === 'file' ? source.file : await source.handle.getFile();
+          const blobUrl = URL.createObjectURL(file);
+          dispatch(
+            patchDirectMedia({
+              cacheKey,
+              patch: {
+                status: 'ready',
+                progress: 100,
+                bytesLoaded: file.size,
+                blob: file,
+                blobUrl,
+              },
+            })
+          );
+        } catch (err) {
+          dispatch(
+            patchDirectMedia({
+              cacheKey,
+              patch: {
+                status: 'error',
+                errorMessage: err instanceof Error ? err.message : 'Could not open local file.',
+              },
+            })
+          );
+        }
+        return;
+      }
+
+      // Remote peer direct stream (silent encrypted P2P stream — skips Transfers queue)
+      dispatch(
+        upsertDirectMedia({
+          cacheKey,
+          target,
+          entryId: entry.id,
+          fileName: entry.name,
+          fileSize: entry.size,
+          fileType: entry.mimeType,
+          category,
+          sourceLabel,
+          status: 'loading',
+          progress: 0,
+          bytesLoaded: 0,
+        })
+      );
+
+      const manager = peerManagerRef.current;
+      if (!manager) {
+        dispatch(
+          patchDirectMedia({
+            cacheKey,
+            patch: {
+              status: 'error',
+              errorMessage: 'Peer connection is not active.',
+            },
+          })
+        );
+        return;
+      }
+
+      try {
+        await manager.requestRemoteDirectPreview(target, entry.id);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to stream media from remote device.';
+        dispatch(
+          patchDirectMedia({
+            cacheKey,
+            patch: {
+              status: 'error',
+              errorMessage: message,
+            },
+          })
+        );
+        toast.error(message);
+      }
+    },
+    [dispatch]
+  );
+
+  const closeDirectMedia = useCallback(() => {
+    dispatch(setActiveDirectPreviewKey(null));
+  }, [dispatch]);
 
   const saveBlobToMountedFolder = useCallback(
     async (blob: Blob, fileName: string): Promise<boolean> => {
@@ -978,11 +1195,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         const writable = await fileHandle.createWritable();
         await writable.write(blob);
         await writable.close();
-        // Refresh shared folder index so remote peers also see the newly saved file
         const { index, sources } = await indexDirectoryHandle(dir);
         localFsSourcesRef.current = sources;
         localFsIndexRef.current = index;
-        setLocalSharedFs(index);
+        dispatch(setLocalSharedFsAction(index));
         await peerManagerRef.current?.broadcastSharedFsIndex(index);
         toast.success(`Saved ${safeName} directly into "${index.rootName}"`);
         return true;
@@ -991,7 +1207,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    []
+    [dispatch]
   );
 
   const runConsoleCommand = useCallback(
@@ -1024,7 +1240,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
         const { index, sources } = await indexDirectoryHandle(rootDir);
         localFsSourcesRef.current = sources;
         localFsIndexRef.current = index;
-        setLocalSharedFs(index);
+        dispatch(setLocalSharedFsAction(index));
         await peerManagerRef.current?.broadcastSharedFsIndex(index);
       };
 
@@ -1092,13 +1308,13 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
           if (!manager || targets.length === 0) return false;
           for (const pid of targets) {
             const sent = await manager.sendEncryptedNote(pid, text);
-            setNotes((prev) => [sent, ...prev]);
+            dispatch(addNote(sent));
           }
           return true;
         },
       });
     },
-    []
+    [dispatch]
   );
 
   const getShareUrl = useCallback(() => {
@@ -1127,6 +1343,8 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     trustedDevices,
     localSharedFs,
     remoteSharedFs,
+    directMediaCache,
+    activeDirectPreviewKey,
     canWriteLocalFs,
     settings,
     hasTurnConfigured,
@@ -1154,6 +1372,8 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     mountLocalFiles,
     unmountLocalFs,
     requestRemoteFile,
+    openDirectMedia,
+    closeDirectMedia,
     saveBlobToMountedFolder,
     runConsoleCommand,
     getShareUrl,

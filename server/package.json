@@ -10,13 +10,15 @@
     "dev": "tsx src/index.ts",
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/index.js",
     "start": "node dist/index.js",
-    "test": "tsx --test src/services/roomManager.test.ts",
+    "test": "tsx --test src/services/roomManager.test.ts src/app.integration.test.ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@socket.io/redis-adapter": "^8.3.0",
     "dotenv": "^17.2.3",
     "esbuild": "^0.25.0",
     "express": "^4.21.2",
+    "ioredis": "^5.6.1",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },

@@ -39,6 +39,8 @@ type ControlMessage =
       fileType: string;
       totalChunks: number;
       saltBase64: string;
+      purpose?: 'transfer' | 'direct-preview';
+      previewEntryId?: string;
     }
   | { type: 'transfer-accept'; transferId: string }
   | { type: 'transfer-decline'; transferId: string; reason?: string }
@@ -69,6 +71,7 @@ type ControlMessage =
   | {
       type: 'fs-pull-request';
       entryId: string;
+      purpose?: 'transfer' | 'direct-preview';
     }
   | {
       type: 'cmd-exec';
@@ -101,6 +104,8 @@ interface OutgoingTransferJob {
   file: File;
   aesKey: CryptoKey;
   totalChunks: number;
+  purpose: 'transfer' | 'direct-preview';
+  previewEntryId?: string;
   paused: boolean;
   cancelled: boolean;
   accepted: boolean;
@@ -116,6 +121,8 @@ interface IncomingTransferJob {
   fileSize: number;
   fileType: string;
   totalChunks: number;
+  purpose: 'transfer' | 'direct-preview';
+  previewEntryId?: string;
   aesKey: CryptoKey;
   chunksReceived: number;
   bytesReceived: number;
@@ -140,6 +147,9 @@ export interface PeerManagerCallbacks {
   getLocalFsIndex: () => SharedFsIndex | null;
   resolveLocalFsFile: (entryId: string) => Promise<File | null>;
   onIncomingCommand: (peerId: string, command: string, cwd: string) => Promise<CommandResult>;
+  onDirectMediaProgress?: (peerId: string, entryId: string, bytesLoaded: number, totalBytes: number) => void;
+  onDirectMediaReady?: (peerId: string, entryId: string, blob: Blob, blobUrl: string) => void;
+  onDirectMediaError?: (peerId: string, entryId: string, message: string) => void;
   getAutoAccept: () => boolean;
   getSelfDeviceName: () => string;
 }
@@ -620,6 +630,15 @@ export class PeerManager {
     await this.sendControl(peerId, {
       type: 'fs-pull-request',
       entryId,
+      purpose: 'transfer',
+    });
+  }
+
+  async requestRemoteDirectPreview(peerId: string, entryId: string): Promise<void> {
+    await this.sendControl(peerId, {
+      type: 'fs-pull-request',
+      entryId,
+      purpose: 'direct-preview',
     });
   }
 
@@ -658,14 +677,22 @@ export class PeerManager {
     };
   }
 
-  async sendFile(peerId: string, file: File, existingTransferId?: string): Promise<void> {
+  async sendFile(
+    peerId: string,
+    file: File,
+    existingTransferId?: string,
+    options?: { purpose?: 'transfer' | 'direct-preview'; previewEntryId?: string }
+  ): Promise<void> {
     const bundle = this.peers.get(peerId);
     if (!bundle || !bundle.crypto) {
       throw new Error('Device is not connected with end-to-end encryption yet.');
     }
 
+    const purpose = options?.purpose ?? 'transfer';
+    const isDirectPreview = purpose === 'direct-preview';
     const transferId =
-      existingTransferId || `tx_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      existingTransferId ||
+      `${isDirectPreview ? 'dp' : 'tx'}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const safeName = sanitizeFilename(file.name);
     const fileType = file.type || 'application/octet-stream';
     const totalChunks = file.size === 0 ? 0 : Math.ceil(file.size / CHUNK_SIZE_BYTES);
@@ -678,6 +705,8 @@ export class PeerManager {
       file,
       aesKey,
       totalChunks,
+      purpose,
+      previewEntryId: options?.previewEntryId,
       paused: false,
       cancelled: false,
       accepted: false,
@@ -687,27 +716,29 @@ export class PeerManager {
     };
     this.outgoingJobs.set(transferId, job);
 
-    const initialItem: TransferItem = {
-      id: transferId,
-      fileName: safeName,
-      fileSize: file.size,
-      fileType,
-      category: getFileCategory(fileType, safeName),
-      direction: 'outgoing',
-      peerId,
-      peerName: bundle.peer.deviceName,
-      senderName: this.callbacks.getSelfDeviceName(),
-      receiverName: bundle.peer.deviceName,
-      status: 'awaiting_approval',
-      bytesTransferred: 0,
-      totalChunks,
-      chunksCompleted: 0,
-      speedBytesPerSec: 0,
-      etaSeconds: null,
-      startedAt: Date.now(),
-      sourceFile: file,
-    };
-    this.callbacks.onTransferUpsert(initialItem);
+    if (!isDirectPreview) {
+      const initialItem: TransferItem = {
+        id: transferId,
+        fileName: safeName,
+        fileSize: file.size,
+        fileType,
+        category: getFileCategory(fileType, safeName),
+        direction: 'outgoing',
+        peerId,
+        peerName: bundle.peer.deviceName,
+        senderName: this.callbacks.getSelfDeviceName(),
+        receiverName: bundle.peer.deviceName,
+        status: 'awaiting_approval',
+        bytesTransferred: 0,
+        totalChunks,
+        chunksCompleted: 0,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        startedAt: Date.now(),
+        sourceFile: file,
+      };
+      this.callbacks.onTransferUpsert(initialItem);
+    }
 
     try {
       await this.sendControl(peerId, {
@@ -718,9 +749,11 @@ export class PeerManager {
         fileType,
         totalChunks,
         saltBase64: bytesToBase64(salt),
+        purpose,
+        previewEntryId: options?.previewEntryId,
       });
 
-      // Wait for receiver acceptance (auto-accepted immediately if receiver enabled auto-accept)
+      // Wait for receiver acceptance (auto-accepted immediately for direct-preview or auto-accept)
       const accepted = await new Promise<boolean>((resolve) => {
         job.acceptResolver = resolve;
       });
@@ -730,7 +763,9 @@ export class PeerManager {
         return;
       }
 
-      this.callbacks.onTransferPatch(transferId, { status: 'transferring' });
+      if (!isDirectPreview) {
+        this.callbacks.onTransferPatch(transferId, { status: 'transferring' });
+      }
 
       // Stream file in 4-chunk pipelined AES-GCM batches using File.slice() — saturates WebRTC DataChannel!
       for (let batchStart = 0; batchStart < totalChunks; batchStart += ENCRYPT_PIPELINE_BATCH) {
@@ -794,9 +829,10 @@ export class PeerManager {
           await this.sendEncryptedFrame(peerId, item.frame);
 
           if (
-            totalChunks <= 12 ||
-            item.chunkIndex % 8 === 0 ||
-            item.chunkIndex === totalChunks - 1
+            !isDirectPreview &&
+            (totalChunks <= 12 ||
+              item.chunkIndex % 8 === 0 ||
+              item.chunkIndex === totalChunks - 1)
           ) {
             const speed = computeRollingSpeed(job.speedSamples, item.end);
             const remaining = Math.max(0, file.size - item.end);
@@ -810,12 +846,14 @@ export class PeerManager {
         }
       }
 
-      this.callbacks.onTransferPatch(transferId, {
-        status: 'verifying',
-        bytesTransferred: file.size,
-        chunksCompleted: totalChunks,
-        etaSeconds: 0,
-      });
+      if (!isDirectPreview) {
+        this.callbacks.onTransferPatch(transferId, {
+          status: 'verifying',
+          bytesTransferred: file.size,
+          chunksCompleted: totalChunks,
+          etaSeconds: 0,
+        });
+      }
 
       // Compute full SHA-256 integrity hash for files <= 50 MB (larger files are per-chunk AES-GCM authenticated)
       let sha256: string | undefined;
@@ -831,12 +869,14 @@ export class PeerManager {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Transfer failed unexpectedly.';
-      this.callbacks.onTransferPatch(transferId, {
-        status: 'failed',
-        errorMessage: message,
-        speedBytesPerSec: 0,
-        etaSeconds: null,
-      });
+      if (!isDirectPreview) {
+        this.callbacks.onTransferPatch(transferId, {
+          status: 'failed',
+          errorMessage: message,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+        });
+      }
       this.outgoingJobs.delete(transferId);
     }
   }
@@ -1096,32 +1136,37 @@ export class PeerManager {
         const out = this.outgoingJobs.get(msg.transferId);
         if (out) {
           this.outgoingJobs.delete(msg.transferId);
-          this.callbacks.onTransferPatch(msg.transferId, {
-            status: 'completed',
-            bytesTransferred: out.file.size,
-            chunksCompleted: out.totalChunks,
-            integrityVerified: true,
-            speedBytesPerSec: 0,
-            etaSeconds: 0,
-            completedAt: Date.now(),
-          });
+          if (out.purpose !== 'direct-preview') {
+            this.callbacks.onTransferPatch(msg.transferId, {
+              status: 'completed',
+              bytesTransferred: out.file.size,
+              chunksCompleted: out.totalChunks,
+              integrityVerified: true,
+              speedBytesPerSec: 0,
+              etaSeconds: 0,
+              completedAt: Date.now(),
+            });
+          }
         }
         break;
       }
 
       case 'transfer-error': {
         const out = this.outgoingJobs.get(msg.transferId);
+        const wasDirect = out?.purpose === 'direct-preview';
         if (out) {
           out.cancelled = true;
           out.resumeResolver?.();
           this.outgoingJobs.delete(msg.transferId);
         }
-        this.callbacks.onTransferPatch(msg.transferId, {
-          status: 'failed',
-          errorMessage: msg.message,
-          speedBytesPerSec: 0,
-          etaSeconds: null,
-        });
+        if (!wasDirect) {
+          this.callbacks.onTransferPatch(msg.transferId, {
+            status: 'failed',
+            errorMessage: msg.message,
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
+        }
         break;
       }
 
@@ -1141,7 +1186,7 @@ export class PeerManager {
       }
 
       case 'fs-pull-request': {
-        void this.onIncomingFsPullRequest(bundle, msg.entryId);
+        void this.onIncomingFsPullRequest(bundle, msg.entryId, msg.purpose);
         break;
       }
 
@@ -1166,6 +1211,9 @@ export class PeerManager {
     const aesKey = await deriveTransferAesKey(bundle.crypto.hkdfBaseKey, msg.transferId, salt);
     const safeName = sanitizeFilename(msg.fileName);
 
+    const purpose = msg.purpose ?? 'transfer';
+    const isDirectPreview = purpose === 'direct-preview';
+
     const job: IncomingTransferJob = {
       transferId: msg.transferId,
       peerId: bundle.peer.id,
@@ -1173,6 +1221,8 @@ export class PeerManager {
       fileSize: msg.fileSize,
       fileType: msg.fileType || 'application/octet-stream',
       totalChunks: msg.totalChunks,
+      purpose,
+      previewEntryId: msg.previewEntryId,
       aesKey,
       chunksReceived: 0,
       bytesReceived: 0,
@@ -1190,28 +1240,30 @@ export class PeerManager {
 
     this.incomingJobs.set(msg.transferId, job);
 
-    const item: TransferItem = {
-      id: msg.transferId,
-      fileName: safeName,
-      fileSize: msg.fileSize,
-      fileType: job.fileType,
-      category: getFileCategory(job.fileType, safeName),
-      direction: 'incoming',
-      peerId: bundle.peer.id,
-      peerName: bundle.peer.deviceName,
-      senderName: bundle.peer.deviceName,
-      receiverName: this.callbacks.getSelfDeviceName(),
-      status: 'awaiting_approval',
-      bytesTransferred: 0,
-      totalChunks: msg.totalChunks,
-      chunksCompleted: 0,
-      speedBytesPerSec: 0,
-      etaSeconds: null,
-      startedAt: Date.now(),
-    };
-    this.callbacks.onTransferUpsert(item);
+    if (!isDirectPreview) {
+      const item: TransferItem = {
+        id: msg.transferId,
+        fileName: safeName,
+        fileSize: msg.fileSize,
+        fileType: job.fileType,
+        category: getFileCategory(job.fileType, safeName),
+        direction: 'incoming',
+        peerId: bundle.peer.id,
+        peerName: bundle.peer.deviceName,
+        senderName: bundle.peer.deviceName,
+        receiverName: this.callbacks.getSelfDeviceName(),
+        status: 'awaiting_approval',
+        bytesTransferred: 0,
+        totalChunks: msg.totalChunks,
+        chunksCompleted: 0,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        startedAt: Date.now(),
+      };
+      this.callbacks.onTransferUpsert(item);
+    }
 
-    if (this.callbacks.getAutoAccept()) {
+    if (isDirectPreview || this.callbacks.getAutoAccept()) {
       await this.acceptIncomingTransfer(msg.transferId);
     }
   }
@@ -1264,12 +1316,21 @@ export class PeerManager {
           job.chunksReceived % 4 === 0 ||
           job.chunksReceived === job.totalChunks
         ) {
-          this.callbacks.onTransferPatch(job.transferId, {
-            bytesTransferred: job.bytesReceived,
-            chunksCompleted: job.chunksReceived,
-            speedBytesPerSec: speed,
-            etaSeconds: speed > 0 ? remaining / speed : null,
-          });
+          if (job.purpose === 'direct-preview' && job.previewEntryId) {
+            this.callbacks.onDirectMediaProgress?.(
+              job.peerId,
+              job.previewEntryId,
+              job.bytesReceived,
+              job.fileSize
+            );
+          } else {
+            this.callbacks.onTransferPatch(job.transferId, {
+              bytesTransferred: job.bytesReceived,
+              chunksCompleted: job.chunksReceived,
+              speedBytesPerSec: speed,
+              etaSeconds: speed > 0 ? remaining / speed : null,
+            });
+          }
         }
 
         if (job.chunksReceived % 16 === 0 || job.chunksReceived === job.totalChunks) {
@@ -1288,12 +1349,16 @@ export class PeerManager {
           err instanceof Error
             ? `Integrity verification failed: ${err.message}`
             : 'Encrypted chunk failed authentication.';
-        this.callbacks.onTransferPatch(job.transferId, {
-          status: 'failed',
-          errorMessage: message,
-          speedBytesPerSec: 0,
-          etaSeconds: null,
-        });
+        if (job.purpose === 'direct-preview' && job.previewEntryId) {
+          this.callbacks.onDirectMediaError?.(job.peerId, job.previewEntryId, message);
+        } else {
+          this.callbacks.onTransferPatch(job.transferId, {
+            status: 'failed',
+            errorMessage: message,
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
+        }
         void this.sendControl(job.peerId, {
           type: 'transfer-error',
           transferId: job.transferId,
@@ -1310,7 +1375,10 @@ export class PeerManager {
     await job.writeChain;
     if (job.cancelled) return;
 
-    this.callbacks.onTransferPatch(job.transferId, { status: 'verifying' });
+    const isDirectPreview = job.purpose === 'direct-preview' && Boolean(job.previewEntryId);
+    if (!isDirectPreview) {
+      this.callbacks.onTransferPatch(job.transferId, { status: 'verifying' });
+    }
 
     try {
       if (job.chunksReceived !== job.totalChunks) {
@@ -1343,17 +1411,21 @@ export class PeerManager {
       const blobUrl = URL.createObjectURL(blob);
       this.incomingJobs.delete(job.transferId);
 
-      this.callbacks.onTransferPatch(job.transferId, {
-        status: 'completed',
-        bytesTransferred: job.fileSize,
-        chunksCompleted: job.totalChunks,
-        speedBytesPerSec: 0,
-        etaSeconds: 0,
-        integrityVerified: true,
-        blob,
-        blobUrl,
-        completedAt: Date.now(),
-      });
+      if (isDirectPreview && job.previewEntryId) {
+        this.callbacks.onDirectMediaReady?.(job.peerId, job.previewEntryId, blob, blobUrl);
+      } else {
+        this.callbacks.onTransferPatch(job.transferId, {
+          status: 'completed',
+          bytesTransferred: job.fileSize,
+          chunksCompleted: job.totalChunks,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
+          integrityVerified: true,
+          blob,
+          blobUrl,
+          completedAt: Date.now(),
+        });
+      }
 
       // Confirm completion back to sender
       await this.sendControl(job.peerId, {
@@ -1364,12 +1436,16 @@ export class PeerManager {
       await this.cleanupIncomingOpfs(job);
       this.incomingJobs.delete(job.transferId);
       const message = err instanceof Error ? err.message : 'Failed to verify received file.';
-      this.callbacks.onTransferPatch(job.transferId, {
-        status: 'failed',
-        errorMessage: message,
-        speedBytesPerSec: 0,
-        etaSeconds: null,
-      });
+      if (isDirectPreview && job.previewEntryId) {
+        this.callbacks.onDirectMediaError?.(job.peerId, job.previewEntryId, message);
+      } else {
+        this.callbacks.onTransferPatch(job.transferId, {
+          status: 'failed',
+          errorMessage: message,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+        });
+      }
       void this.sendControl(job.peerId, {
         type: 'transfer-error',
         transferId: job.transferId,
@@ -1424,12 +1500,20 @@ export class PeerManager {
 
   private async onIncomingFsPullRequest(
     bundle: PeerConnectionBundle,
-    entryId: string
+    entryId: string,
+    purpose?: 'transfer' | 'direct-preview'
   ): Promise<void> {
     try {
       const file = await this.callbacks.resolveLocalFsFile(entryId);
       if (!file) return;
-      await this.sendFile(bundle.peer.id, file);
+      await this.sendFile(
+        bundle.peer.id,
+        file,
+        undefined,
+        purpose === 'direct-preview'
+          ? { purpose: 'direct-preview', previewEntryId: entryId }
+          : undefined
+      );
     } catch {
       // Ignore failed local file reads
     }

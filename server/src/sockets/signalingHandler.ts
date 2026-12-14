@@ -11,6 +11,7 @@ import {
   UpdateTrustedPayloadSchema,
 } from '../types/signaling';
 import { RoomManager, hashNetworkAddress } from '../services/roomManager';
+import type { RedisBackendLayer } from '../services/redisStore';
 
 type AckFn = (response: Record<string, unknown>) => void;
 
@@ -28,11 +29,16 @@ function getSocketIp(socket: Socket): string {
   return socket.handshake.address || '127.0.0.1';
 }
 
-export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomManager): () => void {
+export function attachSignalingHandlers(
+  io: SocketIOServer,
+  roomManager: RoomManager,
+  redisBackend?: RedisBackendLayer
+): () => void {
   // Periodic expiration sweep every 30s
   const sweepTimer = setInterval(() => {
     const expired = roomManager.sweepExpiredRooms();
     for (const item of expired) {
+      void redisBackend?.deleteRoomCache(item.code);
       io.to(item.code).emit('room:ended', {
         reason: 'expired',
         message: 'This session expired automatically.',
@@ -83,6 +89,7 @@ export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomMan
       });
 
       socket.join(snapshot.code);
+      void redisBackend?.cacheRoomSnapshot(snapshot);
       safeAck(ack, { ok: true, room: snapshot, selfPeerId: socket.id });
     });
 
@@ -176,6 +183,7 @@ export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomMan
         targetSocket.emit('room:approved', { room: res.room, selfPeerId: res.peer.id });
       }
       io.to(res.room.code).emit('room:updated', { room: res.room });
+      void redisBackend?.cacheRoomSnapshot(res.room);
       socket.to(res.room.code).emit('room:peer-joined', { peer: res.peer, autoApproved: false });
       safeAck(ack, { ok: true, room: res.room, peer: res.peer });
     });
@@ -276,6 +284,7 @@ export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomMan
         safeAck(ack, { ok: false, message: res.message });
         return;
       }
+      void redisBackend?.deleteRoomCache(res.code);
       for (const peerId of res.affectedPeerIds) {
         const s = io.sockets.sockets.get(peerId);
         if (s) {
@@ -352,6 +361,7 @@ export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomMan
       socket.leave(left.roomCode);
 
       if (left.roomEnded) {
+        void redisBackend?.deleteRoomCache(left.roomCode);
         for (const pendingId of left.affectedPeerIds || []) {
           io.to(pendingId).emit('room:ended', {
             reason: 'empty',
@@ -362,6 +372,7 @@ export function attachSignalingHandlers(io: SocketIOServer, roomManager: RoomMan
       }
 
       if (left.room) {
+        void redisBackend?.cacheRoomSnapshot(left.room);
         io.to(left.roomCode).emit('room:updated', { room: left.room });
         if (!left.wasPending) {
           io.to(left.roomCode).emit('room:peer-left', { peerId: socket.id });

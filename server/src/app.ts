@@ -4,6 +4,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { getServerConfig } from './config/env';
 import { RoomManager, hashNetworkAddress } from './services/roomManager';
 import { attachSignalingHandlers } from './sockets/signalingHandler';
+import { initRedisBackend } from './services/redisStore';
 
 export interface CreateSharexServerOptions {
   /** When true (standalone backend deploy on Render), serves a JSON status payload on GET /. */
@@ -98,7 +99,8 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     },
   });
 
-  attachSignalingHandlers(io, roomManager);
+  const redisBackend = await initRedisBackend(io);
+  const stopSignaling = attachSignalingHandlers(io, roomManager, redisBackend);
 
   // REST API routes
   app.get('/api/health', (_req, res) => {
@@ -107,6 +109,7 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
       service: 'sharex-signaling',
       activeRooms: roomManager.getActiveRoomCount(),
       hasTurnConfigured: config.hasTurnConfigured,
+      redisConnected: redisBackend.isConnected(),
     });
   });
 
@@ -118,20 +121,31 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     });
   });
 
-  app.get('/api/rooms/:code/status', (req, res) => {
+  app.get('/api/rooms/:code/status', async (req, res) => {
     const rawIp =
       (typeof req.headers['x-forwarded-for'] === 'string'
         ? req.headers['x-forwarded-for'].split(',')[0].trim()
         : req.ip) || '127.0.0.1';
-    const rate = roomManager.checkRateLimit(`status:${hashNetworkAddress(rawIp)}`);
+    const rateKey = `status:${hashNetworkAddress(rawIp)}`;
+    const distributedRate = await redisBackend.checkDistributedRateLimit(
+      rateKey,
+      config.joinRateLimitWindowMs,
+      config.joinRateLimitMaxAttempts
+    );
+    const rate = distributedRate ?? roomManager.checkRateLimit(rateKey);
     if (!rate.allowed) {
       res.status(429).json({ ok: false, message: 'Too many requests. Please try again shortly.' });
       return;
     }
 
     const code = String(req.params.code || '');
-    const status = roomManager.getRoomStatus(code);
-    res.json({ ok: true, ...status });
+    const localStatus = roomManager.getRoomStatus(code);
+    if (localStatus.exists) {
+      res.json({ ok: true, ...localStatus });
+      return;
+    }
+    const cached = await redisBackend.getCachedRoomStatus(code);
+    res.json({ ok: true, ...(cached ?? localStatus) });
   });
 
   if (options.standalone) {
@@ -139,10 +153,24 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
       res.json({
         ok: true,
         service: 'sharex-signaling',
+        redisConnected: redisBackend.isConnected(),
         endpoints: ['/api/health', '/api/ice-config', '/socket.io'],
       });
     });
   }
 
-  return { app, httpServer, io, config };
+  const shutdown = async (): Promise<void> => {
+    stopSignaling();
+    await redisBackend.close();
+    await new Promise<void>((resolve) => {
+      io.close(() => resolve());
+    });
+    if (httpServer.listening) {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    }
+  };
+
+  return { app, httpServer, io, config, redisBackend, roomManager, shutdown };
 }
