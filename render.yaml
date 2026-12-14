@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sharex-backend
+    runtime: node
+    rootDir: server
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_TTL_MINUTES
+        value: "60"
+      - key: CORS_ORIGINS
+        sync: false

@@ -1,13 +1,36 @@
 import http from 'node:http';
-import path from 'node:path';
-import fs from 'node:fs';
 import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { getServerConfig } from './config/env';
 import { RoomManager, hashNetworkAddress } from './services/roomManager';
 import { attachSignalingHandlers } from './sockets/signalingHandler';
 
-export async function createSharexServer() {
+export interface CreateSharexServerOptions {
+  /** When true (standalone backend deploy on Render), serves a JSON status payload on GET /. */
+  standalone?: boolean;
+}
+
+/**
+ * Matches an origin against exact entries or safe wildcard subdomain patterns
+ * such as "https://*.vercel.app".
+ */
+export function matchesAllowedOrigin(origin: string, pattern: string): boolean {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  const cleanPattern = pattern.trim().replace(/\/+$/, '');
+  if (!cleanPattern) return false;
+  if (cleanOrigin === cleanPattern) return true;
+
+  if (cleanPattern.includes('*.')) {
+    const escaped = cleanPattern
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\\\./g, '[a-z0-9-]+\\.');
+    return new RegExp(`^${escaped}$`, 'i').test(cleanOrigin);
+  }
+
+  return false;
+}
+
+export async function createSharexServer(options: CreateSharexServerOptions = {}) {
   const config = getServerConfig();
   const app = express();
   const httpServer = http.createServer(app);
@@ -22,18 +45,18 @@ export async function createSharexServer() {
 
   const isAllowedOrigin = (origin?: string): boolean => {
     if (!origin) return true;
-    const normalized = origin.replace(/\/+$/, '');
+    const normalized = origin.trim().replace(/\/+$/, '');
     const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
     return (
       normalized.startsWith('http://localhost:') ||
       normalized.startsWith('http://127.0.0.1:') ||
-      (Boolean(appUrl) && normalized === appUrl) ||
-      extraCorsOrigins.includes(normalized) ||
+      (Boolean(appUrl) && matchesAllowedOrigin(normalized, appUrl)) ||
+      extraCorsOrigins.some((pattern) => matchesAllowedOrigin(normalized, pattern)) ||
       /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized)
     );
   };
 
-  // Minimal safe headers + explicit allowlist CORS for split frontend/backend deployments
+  // Security headers + explicit allowlist CORS for split frontend/backend deployments
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -111,25 +134,13 @@ export async function createSharexServer() {
     res.json({ ok: true, ...status });
   });
 
-  // Frontend mounting: Vite middleware in development, static dist in production
-  const rootDir = process.cwd();
-  const distDir = path.resolve(rootDir, 'dist');
-
-  if (!config.isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir, { index: false }));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io')) {
-        next();
-        return;
-      }
-      res.sendFile(path.join(distDir, 'index.html'));
+  if (options.standalone) {
+    app.get('/', (_req, res) => {
+      res.json({
+        ok: true,
+        service: 'sharex-signaling',
+        endpoints: ['/api/health', '/api/ice-config', '/socket.io'],
+      });
     });
   }
 
