@@ -1,9 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   type User,
@@ -14,9 +17,14 @@ import {
   classifyFirebaseAuthError,
   extractOAuthAccessToken,
   resolveFirebaseAuthDomain,
+  shouldAttemptGisAutoConnect,
 } from './authHelpers';
+import {
+  disableSilentGoogleAutoConnect,
+  requestSilentOAuthAccessToken,
+  triggerSilentGoogleAutoConnect,
+} from './gisAutoConnect';
 
-export const PRIMARY_ADMIN_EMAIL = 'sagvekarsameer2025@gmail.com';
 export const ADMIN_EMAILS = ['sagvekarsameer2025@gmail.com', 'sagvekarsameer03@gmail.com'] as const;
 
 export const SCOPES = [
@@ -25,9 +33,11 @@ export const SCOPES = [
 ] as const;
 
 const runtimeHostname = typeof window !== 'undefined' ? window.location.hostname : '';
-const customAuthDomainOverride =
-  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
-    ?.VITE_FIREBASE_AUTH_DOMAIN || '';
+const envVars = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+const customAuthDomainOverride = envVars?.VITE_FIREBASE_AUTH_DOMAIN || '';
+const forceEnableGisAutoConnect = envVars?.VITE_ENABLE_GIS_AUTOCONNECT === 'true';
+const oauthClientId =
+  (firebaseConfig as { oAuthClientId?: string }).oAuthClientId?.trim() || '';
 
 const resolvedFirebaseConfig = {
   ...firebaseConfig,
@@ -42,31 +52,31 @@ export const app = initializeApp(resolvedFirebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-/**
- * Builds the GoogleAuthProvider WITHOUT login_hint or forced prompt='select_account'
- * by default so devices already logged into a Google account connect directly without
- * pre-filling a default email or forcing an unnecessary email entry prompt.
- */
-function buildGoogleProvider(forceAccountChooser = false): GoogleAuthProvider {
-  const googleProvider = new GoogleAuthProvider();
-  for (const scope of SCOPES) {
-    googleProvider.addScope(scope);
-  }
-  if (forceAccountChooser) {
-    googleProvider.setCustomParameters({
-      prompt: 'select_account',
-    });
-  }
-  return googleProvider;
-}
+// Persist authenticated sessions across reloads, tab closes, and installed PWA launches
+const persistenceReady: Promise<void> =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch(() => {
+        // Fallback silently to default persistence if storage is restricted
+      })
+    : Promise.resolve();
 
-const directProvider = buildGoogleProvider(false);
+/**
+ * Direct GoogleAuthProvider with ZERO login_hint and ZERO prompt='select_account'
+ * so browsers/devices already signed into a Google account connect directly without
+ * pre-filling an email or forcing an email selector screen.
+ */
+const directProvider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  directProvider.addScope(scope);
+}
 
 // Strict in-memory OAuth access token cache (never persisted to localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let inFlightSignInPromise: Promise<{ user: User; accessToken: string | null }> | null = null;
 let redirectResultChecked = false;
+let hasSignedOutManually = false;
+let silentTokenAttemptedForUid: string | null = null;
 
 export function isEmbeddedInIframe(): boolean {
   if (typeof window === 'undefined') return false;
@@ -100,13 +110,26 @@ export function isAdminEmail(email?: string | null): boolean {
   return (ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
+function canRunSilentGis(): boolean {
+  if (typeof window === 'undefined') return false;
+  return shouldAttemptGisAutoConnect({
+    hostname: window.location.hostname,
+    isEmbedded: isEmbeddedInIframe(),
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+    hasOAuthClientId: Boolean(oauthClientId),
+    hasSignedOutManually,
+    forceEnable: forceEnableGisAutoConnect,
+  });
+}
+
 export function initAuth(
   onAuthSuccess?: (user: User, token: string | null) => void,
   onAuthFailure?: () => void
 ): () => void {
   if (!redirectResultChecked && typeof window !== 'undefined') {
     redirectResultChecked = true;
-    void getRedirectResult(auth)
+    void persistenceReady
+      .then(() => getRedirectResult(auth))
       .then((redirectResult) => {
         if (!redirectResult?.user) return;
         const credential = GoogleAuthProvider.credentialFromResult(redirectResult);
@@ -127,10 +150,53 @@ export function initAuth(
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
         onAuthSuccess?.(user, null);
+
+        // Silently hydrate in-memory Drive/Photos access token for returning sessions
+        // without opening a popup or email selector prompt.
+        if (user.email && silentTokenAttemptedForUid !== user.uid && canRunSilentGis()) {
+          silentTokenAttemptedForUid = user.uid;
+          void requestSilentOAuthAccessToken(oauthClientId, SCOPES, user.email).then((token) => {
+            if (token && auth.currentUser?.uid === user.uid) {
+              cachedAccessToken = token;
+              onAuthSuccess?.(user, cachedAccessToken);
+            }
+          });
+        }
       }
     } else {
       cachedAccessToken = null;
+      silentTokenAttemptedForUid = null;
       onAuthFailure?.();
+
+      // Automatically connect active device Google account via browser-native FedCM / One Tap
+      // with zero email selector prompt and zero firebaseapp.com popup URL.
+      if (!isSigningIn && canRunSilentGis()) {
+        void triggerSilentGoogleAutoConnect(oauthClientId, async (idToken) => {
+          if (auth.currentUser || isSigningIn || hasSignedOutManually) return;
+          try {
+            isSigningIn = true;
+            await persistenceReady;
+            const credential = GoogleAuthProvider.credential(idToken);
+            const result = await signInWithCredential(auth, credential);
+            let token: string | null = null;
+            if (result.user.email) {
+              token = await requestSilentOAuthAccessToken(
+                oauthClientId,
+                SCOPES,
+                result.user.email
+              );
+              if (token) {
+                cachedAccessToken = token;
+              }
+            }
+            onAuthSuccess?.(result.user, cachedAccessToken);
+          } catch {
+            // Silent auto-connect failure never disrupts regular UI
+          } finally {
+            isSigningIn = false;
+          }
+        });
+      }
     }
   });
 }
@@ -149,21 +215,18 @@ export class FirebaseSignInError extends Error {
   }
 }
 
-export async function googleSignIn(options?: {
-  forceAccountChooser?: boolean;
-}): Promise<{ user: User; accessToken: string | null }> {
+export async function googleSignIn(): Promise<{ user: User; accessToken: string | null }> {
   if (inFlightSignInPromise) {
     return inFlightSignInPromise;
   }
 
-  const chosenProvider = options?.forceAccountChooser
-    ? buildGoogleProvider(true)
-    : directProvider;
+  hasSignedOutManually = false;
 
   const runSignIn = async (): Promise<{ user: User; accessToken: string | null }> => {
     try {
       isSigningIn = true;
-      const result = await signInWithPopup(auth, chosenProvider);
+      await persistenceReady;
+      const result = await signInWithPopup(auth, directProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const token = extractOAuthAccessToken(credential);
       if (token) {
@@ -171,7 +234,7 @@ export async function googleSignIn(options?: {
       }
       return { user: result.user, accessToken: token };
     } catch (err) {
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
       const classified = classifyFirebaseAuthError(err, {
         hostname: host,
         isEmbedded: isEmbeddedInIframe(),
@@ -194,26 +257,23 @@ export async function googleSignIn(options?: {
 
 /**
  * Full-page redirect fallback for standalone mobile PWAs or browsers where popups
- * get blocked/severed on top-level custom domains like www.sharex.in.
+ * get blocked/severed on top-level custom domains.
  */
-export async function googleSignInWithRedirect(options?: {
-  forceAccountChooser?: boolean;
-}): Promise<void> {
+export async function googleSignInWithRedirect(): Promise<void> {
   if (!canUseRedirectSignIn()) {
     throw new FirebaseSignInError(
       'auth/redirect-unsupported-in-iframe',
       'Full-page sign-in requires opening SHAREX in a top-level browser tab.'
     );
   }
-  const chosenProvider = options?.forceAccountChooser
-    ? buildGoogleProvider(true)
-    : directProvider;
+  hasSignedOutManually = false;
   try {
     isSigningIn = true;
-    await signInWithRedirect(auth, chosenProvider);
+    await persistenceReady;
+    await signInWithRedirect(auth, directProvider);
   } catch (err) {
     isSigningIn = false;
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
     const classified = classifyFirebaseAuthError(err, {
       hostname: host,
       isEmbedded: false,
@@ -236,6 +296,9 @@ export function clearAccessToken(): void {
 }
 
 export async function googleSignOut(): Promise<void> {
+  hasSignedOutManually = true;
   cachedAccessToken = null;
+  silentTokenAttemptedForUid = null;
+  disableSilentGoogleAutoConnect();
   await auth.signOut();
 }

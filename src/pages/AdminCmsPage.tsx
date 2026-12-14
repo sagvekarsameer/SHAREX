@@ -80,7 +80,6 @@ function AdminCmsInner() {
     unauthorizedHostname,
     canRetryWithRedirect,
     isAdmin,
-    primaryAdminEmail,
     vaultStatus,
     signIn,
     signInWithRedirectFallback,
@@ -938,7 +937,7 @@ function AdminCmsInner() {
                       Secret Chamber Invited Accounts
                     </h2>
                     <p className="text-xs text-[#4A628A] mt-1">
-                      Only <span className="font-mono font-semibold text-[#324E90]">{primaryAdminEmail}</span> and emails you explicitly add below can unlock the hidden Secret Chamber.
+                      Only verified owner accounts and emails you explicitly add below can unlock the hidden Secret Chamber.
                     </p>
                   </div>
 
@@ -975,7 +974,7 @@ function AdminCmsInner() {
                   <ul className="divide-y divide-[#324E90]/10 pt-2">
                     <li className="py-2.5 flex items-center justify-between text-xs">
                       <div>
-                        <p className="font-mono font-semibold text-[#1B2D5B]">{primaryAdminEmail}</p>
+                        <p className="font-mono font-semibold text-[#1B2D5B]">{user?.email || 'Verified Owner'}</p>
                         <p className="text-[#4A628A]">Primary Owner · Full Admin</p>
                       </div>
                       <span className="text-[#324E90] font-semibold">Owner</span>

@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
-  PRIMARY_ADMIN_EMAIL,
   clearAccessToken,
   getAccessToken,
   googleSignIn,
@@ -49,7 +48,6 @@ export interface GoogleAuthContextValue {
   isAdmin: boolean;
   isVaultEmailAllowed: boolean;
   cmsSyncConsent: boolean;
-  primaryAdminEmail: string;
   vaultStatus: VaultStatusResponse | null;
   vaultUnlocked: boolean;
   loadingVaultStatus: boolean;
@@ -337,7 +335,6 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       isAdmin,
       isVaultEmailAllowed,
       cmsSyncConsent,
-      primaryAdminEmail: PRIMARY_ADMIN_EMAIL,
       vaultStatus,
       vaultUnlocked,
       loadingVaultStatus,

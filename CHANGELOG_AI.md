@@ -5,18 +5,25 @@
 
 ---
 
-## Last Change Summary (2026-12-14 — Release 8)
+## Last Change Summary (2026-12-14 — Release 9)
 
-- **Hidden Firebase URLs & Branded `www.sharex.in` Sign-In Proxy:**
-  - Added `/__/auth/:path*` and `/__/firebase/init.json` reverse-proxy rewrites in `vercel.json` and dynamic `resolveFirebaseAuthDomain()` in `src/firebase/authHelpers.ts` + `src/firebase/firebase.ts` so production Google Sign-In on `www.sharex.in` / `sharex.in` shows `www.sharex.in` instead of `gen-lang-client-0649928994.firebaseapp.com` (while preserving default auth domain on localhost and preview hosts).
-  - Stripped all internal Firebase URLs, Firebase Console links, and project IDs from `UnauthorizedDomainNotice.tsx`, `AccountHeaderControl.tsx`, and `authHelpers.ts` error messages.
-- **Direct Device Google Account Connection (Zero Pre-Written Email):**
-  - Removed both `login_hint` and default `prompt: 'select_account'` from `GoogleAuthProvider` (`src/firebase/firebase.ts`) so devices already signed into a Google account connect directly without pre-filling an email or forcing an extra account-entry prompt.
-  - Removed hardcoded owner email text from pre-auth / unauthorized prompts in `AdminCmsPage.tsx` and `SecretChamberPage.tsx`.
+- **Silent Auto-Connect Google Auth (Zero Email Selector Prompt):**
+  - Enforced `browserLocalPersistence` in `src/firebase/firebase.ts` so returning devices stay signed in automatically across reloads and PWA launches.
+  - Added graceful Google Identity Services FedCM / One-Tap silent auto-connect (`src/firebase/gisAutoConnect.ts`, `auto_select: true`) and silent in-memory OAuth token hydration (`prompt: ''`) for production top-level online windows, with clean `disableAutoSelect()` on manual sign-out.
+  - Completely removed `prompt: 'select_account'` and `login_hint` from `GoogleAuthProvider`.
+- **Zero URL or Hardcoded Owner Email Disclosures:**
+  - Removed `primaryAdminEmail` from `GoogleAuthContext` and all remaining UI printouts in `AdminCmsPage.tsx`, keeping `ADMIN_EMAILS` strictly internal for verification only.
+  - Stripped all remaining URL/domain disclosures from `UnauthorizedDomainNotice.tsx` and `src/firebase/authHelpers.ts` error messages, verified by updated unit tests in `src/firebase/authHelpers.test.ts`.
 
 ---
 
 ## Full Change History (Chronological)
+
+### Release 9 — 2026-12-14: Silent FedCM/One-Tap Auto-Connect, `browserLocalPersistence` & Zero Email/URL Disclosures
+- Created `src/firebase/gisAutoConnect.ts` and `shouldAttemptGisAutoConnect()` in `src/firebase/authHelpers.ts` (with unit tests) to automatically connect active device Google accounts on production top-level online windows via browser-native FedCM/One-Tap (`auto_select: true`) and hydrate in-memory Drive/Photos OAuth tokens silently (`prompt: ''`).
+- Enforced `setPersistence(auth, browserLocalPersistence)` and completely removed `prompt: 'select_account'` from `src/firebase/firebase.ts`.
+- Removed `primaryAdminEmail` from `GoogleAuthContext.tsx` and `AdminCmsPage.tsx`, and stripped all URL/domain disclosures from `UnauthorizedDomainNotice.tsx` and `authHelpers.ts`.
+- Updated `/AI_RULES.md` with silent auto-connect and zero-disclosure invariants.
 
 ### Release 8 — 2026-12-14: Branded `www.sharex.in` Auth Proxy, Zero Exposed Firebase URLs & Direct Device Sign-In
 - Added `/__/auth/:path*` and `/__/firebase/init.json` reverse-proxy rewrites in `vercel.json` and `resolveFirebaseAuthDomain()` in `src/firebase/authHelpers.ts` (with unit tests in `src/firebase/authHelpers.test.ts` and optional `VITE_FIREBASE_AUTH_DOMAIN` in `.env.example`) to mask `firebaseapp.com` behind `www.sharex.in` in production.

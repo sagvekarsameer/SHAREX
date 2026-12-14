@@ -10,6 +10,15 @@ export interface AuthErrorContext {
   isEmbedded?: boolean;
 }
 
+export interface GisAutoConnectEligibility {
+  hostname?: string | null;
+  isEmbedded: boolean;
+  isOnline: boolean;
+  hasOAuthClientId: boolean;
+  hasSignedOutManually: boolean;
+  forceEnable?: boolean;
+}
+
 const CUSTOM_AUTH_PROXY_HOSTS = new Set<string>(['www.sharex.in', 'sharex.in']);
 
 const POPUP_REDIRECT_FALLBACK_CODES = new Set<string>([
@@ -49,7 +58,23 @@ export function resolveFirebaseAuthDomain(
 }
 
 /**
- * Redirect sign-in must ONLY be offered on top-level windows (e.g. www.sharex.in or
+ * Determines whether Google Identity Services silent auto-connect (FedCM / One Tap
+ * with auto_select: true) should run automatically on page load.
+ * Enabled on production custom domains (and when explicitly forced) on top-level
+ * online windows where the user has not manually signed out.
+ */
+export function shouldAttemptGisAutoConnect(input: GisAutoConnectEligibility): boolean {
+  if (input.isEmbedded) return false;
+  if (!input.isOnline) return false;
+  if (!input.hasOAuthClientId) return false;
+  if (input.hasSignedOutManually) return false;
+  if (input.forceEnable) return true;
+  const host = normalizeHost(input.hostname);
+  return CUSTOM_AUTH_PROXY_HOSTS.has(host);
+}
+
+/**
+ * Redirect sign-in must ONLY be offered on top-level windows (e.g. production domain or
  * installed mobile PWA). Google blocks full-page auth redirects inside cross-origin iframes.
  */
 export function shouldOfferRedirectFallback(code: string, isEmbedded: boolean): boolean {
@@ -72,7 +97,7 @@ export function extractOAuthAccessToken(
 
 /**
  * Maps authentication error codes into clean, SHAREX-branded user guidance
- * without exposing internal Firebase URLs, project IDs, or console links.
+ * without exposing internal Firebase URLs, external domains, project IDs, or console links.
  */
 export function classifyFirebaseAuthError(
   err: unknown,
@@ -83,16 +108,16 @@ export function classifyFirebaseAuthError(
       ? ((err as { code: string }).code || '').trim()
       : 'auth/unknown';
   const code = rawCode || 'auth/unknown';
-  const host = (context.hostname || 'www.sharex.in').trim() || 'www.sharex.in';
+  const host = (context.hostname || '').trim();
   const isEmbedded = Boolean(context.isEmbedded);
   const canRetryWithRedirect = shouldOfferRedirectFallback(code, isEmbedded);
 
   if (code === 'auth/unauthorized-domain') {
     return {
       code,
-      hostname: host,
+      hostname: host || undefined,
       canRetryWithRedirect: false,
-      message: `Google Sign-In is not enabled on "${host}" yet. Open SHAREX on www.sharex.in or try again shortly.`,
+      message: 'Google Sign-In is temporarily unavailable on this address. Please try again shortly.',
     };
   }
 
@@ -102,7 +127,7 @@ export function classifyFirebaseAuthError(
       canRetryWithRedirect,
       message: canRetryWithRedirect
         ? 'Google Sign-In pop-up was blocked by your browser. Allow pop-ups or use Full-Page Sign-In.'
-        : 'Google Sign-In pop-up was blocked by your browser. Please allow pop-ups for this site and try again.',
+        : 'Google Sign-In pop-up was blocked by your browser. Please allow pop-ups and try again.',
     };
   }
 
@@ -111,8 +136,8 @@ export function classifyFirebaseAuthError(
       code,
       canRetryWithRedirect,
       message: canRetryWithRedirect
-        ? 'Sign-in window closed before finishing. Please try again or use Full-Page Sign-In.'
-        : 'Sign-in window closed before completing sign-in. Please allow pop-ups and try again.',
+        ? 'Sign-in closed before finishing. Please try again or use Full-Page Sign-In.'
+        : 'Sign-in closed before completing. Please allow pop-ups and try again.',
     };
   }
 

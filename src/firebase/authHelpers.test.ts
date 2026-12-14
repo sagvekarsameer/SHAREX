@@ -4,6 +4,7 @@ import {
   classifyFirebaseAuthError,
   extractOAuthAccessToken,
   resolveFirebaseAuthDomain,
+  shouldAttemptGisAutoConnect,
   shouldOfferRedirectFallback,
 } from './authHelpers';
 
@@ -29,7 +30,73 @@ test('resolveFirebaseAuthDomain uses branded custom domain on sharex.in and keep
   );
 });
 
-test('classifies auth errors cleanly without leaking Firebase URLs or project names', () => {
+test('shouldAttemptGisAutoConnect enables silent auto-connect on production top-level online windows only', () => {
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'www.sharex.in',
+      isEmbedded: false,
+      isOnline: true,
+      hasOAuthClientId: true,
+      hasSignedOutManually: false,
+    }),
+    true
+  );
+
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'sharex.in',
+      isEmbedded: false,
+      isOnline: true,
+      hasOAuthClientId: true,
+      hasSignedOutManually: false,
+    }),
+    true
+  );
+
+  // Never run auto-connect after manual sign-out, inside iframes, offline, or on localhost without forceEnable
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'www.sharex.in',
+      isEmbedded: false,
+      isOnline: true,
+      hasOAuthClientId: true,
+      hasSignedOutManually: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'www.sharex.in',
+      isEmbedded: true,
+      isOnline: true,
+      hasOAuthClientId: true,
+      hasSignedOutManually: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'localhost',
+      isEmbedded: false,
+      isOnline: true,
+      hasOAuthClientId: true,
+      hasSignedOutManually: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAttemptGisAutoConnect({
+      hostname: 'www.sharex.in',
+      isEmbedded: false,
+      isOnline: false,
+      hasOAuthClientId: true,
+      hasSignedOutManually: false,
+    }),
+    false
+  );
+});
+
+test('classifies auth errors cleanly without leaking Firebase URLs, external URLs, or emails', () => {
   const codes = [
     'auth/unauthorized-domain',
     'auth/popup-blocked',
@@ -42,13 +109,19 @@ test('classifies auth errors cleanly without leaking Firebase URLs or project na
 
   for (const code of codes) {
     const result = classifyFirebaseAuthError(
-      { code, message: 'Firebase: Error (auth/internal) https://gen-lang-client-0649928994.firebaseapp.com' },
+      {
+        code,
+        message:
+          'Firebase: Error (auth/internal) https://gen-lang-client-0649928994.firebaseapp.com sagvekarsameer2025@gmail.com',
+      },
       { hostname: 'www.sharex.in', isEmbedded: false }
     );
     assert.equal(result.code, code);
     assert.doesNotMatch(result.message, /firebase/i);
     assert.doesNotMatch(result.message, /gen-lang-client/i);
-    assert.doesNotMatch(result.message, /console\.firebase/i);
+    assert.doesNotMatch(result.message, /https?:\/\//i);
+    assert.doesNotMatch(result.message, /www\.sharex\.in/i);
+    assert.doesNotMatch(result.message, /sagvekarsameer/i);
   }
 });
 
