@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
@@ -22,6 +22,13 @@ import { useSharex } from '../contexts/SharexContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { detectDeviceType, formatRoomCode } from '../utils/protocol';
 import { getRoomRoute } from '../utils/routeHistory';
+import {
+  CREATOR_NAME,
+  CREATOR_WEBSITE_LABEL,
+  CREATOR_WEBSITE_URL,
+  PRIVACY_POLICY_PATH,
+  TERMS_OF_SERVICE_PATH,
+} from '../utils/legalLinks';
 
 export function LandingPage() {
   const navigate = useNavigate();
@@ -205,6 +212,32 @@ export function LandingPage() {
               ? `${trustedDevices.length} trusted ${trustedDevices.length === 1 ? 'device' : 'devices'} saved for direct auto-connect`
               : 'Approve your phone or PC once to auto-connect next time'}
           </p>
+
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-[#4A628A]">
+            <Link to={PRIVACY_POLICY_PATH} className="hover:text-[#324E90] transition-colors">
+              Privacy Policy
+            </Link>
+            <span aria-hidden="true" className="text-[#53A2C7]">
+              ·
+            </span>
+            <Link to={TERMS_OF_SERVICE_PATH} className="hover:text-[#324E90] transition-colors">
+              Terms of Service
+            </Link>
+            <span aria-hidden="true" className="text-[#53A2C7]">
+              ·
+            </span>
+            <span>
+              Made by{' '}
+              <a
+                href={CREATOR_WEBSITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-[#324E90] hover:text-[#1B2D5B] underline underline-offset-2"
+              >
+                {CREATOR_NAME} ({CREATOR_WEBSITE_LABEL})
+              </a>
+            </span>
+          </div>
         </main>
 
         <QrScannerModal
@@ -522,20 +555,42 @@ export function LandingPage() {
       {/* Quiet Footer */}
       <footer className="border-t border-[#324E90]/15 py-7">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#4A628A]">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1">
             <SharexLogo compact />
             <span aria-hidden="true" className="text-[#53A2C7]">
               ·
             </span>
-            <span>End-to-end encrypted sharing for PC, mobile, and web</span>
+            <span>
+              Made by{' '}
+              <a
+                href={CREATOR_WEBSITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-[#324E90] hover:text-[#1B2D5B] underline underline-offset-2"
+              >
+                {CREATOR_NAME} · {CREATOR_WEBSITE_LABEL}
+              </a>
+            </span>
           </div>
-          <div className="flex items-center gap-6">
-            <a href="#get-app" className="hover:text-[#324E90] transition-colors">
+          <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+            <a href="#get-app" className="hover:text-[#324E90] transition-colors whitespace-nowrap">
               PC &amp; Mobile App
             </a>
-            <a href="#how-it-works" className="hover:text-[#324E90] transition-colors">
+            <a href="#how-it-works" className="hover:text-[#324E90] transition-colors whitespace-nowrap">
               How It Works
             </a>
+            <Link
+              to={PRIVACY_POLICY_PATH}
+              className="hover:text-[#324E90] transition-colors whitespace-nowrap"
+            >
+              Privacy Policy
+            </Link>
+            <Link
+              to={TERMS_OF_SERVICE_PATH}
+              className="hover:text-[#324E90] transition-colors whitespace-nowrap"
+            >
+              Terms of Service
+            </Link>
             <SilentClockTrigger />
           </div>
         </div>

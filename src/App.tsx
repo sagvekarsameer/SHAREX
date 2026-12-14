@@ -14,6 +14,8 @@ import { RoomDashboardPage } from './pages/RoomDashboardPage';
 import { JoinPage } from './pages/JoinPage';
 import { SecretChamberPage } from './pages/SecretChamberPage';
 import { AdminCmsPage } from './pages/AdminCmsPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
+import { TermsOfServicePage } from './pages/TermsOfServicePage';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 
 export default function App() {
@@ -32,6 +34,11 @@ export default function App() {
                       <Route path="/join/:code" element={<JoinPage />} />
                       <Route path="/room/:code" element={<RoomDashboardPage />} />
                       <Route path="/room/:code/:tab" element={<RoomDashboardPage />} />
+                      {/* Public Legal Pages (Google OAuth Verification) */}
+                      <Route path="/privacy" element={<PrivacyPolicyPage />} />
+                      <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+                      <Route path="/terms" element={<TermsOfServicePage />} />
+                      <Route path="/terms-of-service" element={<TermsOfServicePage />} />
                       {/* Hidden Owner-Only Routes (unlinked in public UI) */}
                       <Route path="/sx-chm-94x" element={<SecretChamberPage />} />
                       <Route path="/sx-chm-94x/:section" element={<SecretChamberPage />} />
