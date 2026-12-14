@@ -15,10 +15,40 @@ export async function createSharexServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '64kb' }));
 
-  // Minimal safe headers (compatible with AI Studio iframe preview)
-  app.use((_req, res, next) => {
+  const extraCorsOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  const isAllowedOrigin = (origin?: string): boolean => {
+    if (!origin) return true;
+    const normalized = origin.replace(/\/+$/, '');
+    const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    return (
+      normalized.startsWith('http://localhost:') ||
+      normalized.startsWith('http://127.0.0.1:') ||
+      (Boolean(appUrl) && normalized === appUrl) ||
+      extraCorsOrigins.includes(normalized) ||
+      /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized)
+    );
+  };
+
+  // Minimal safe headers + explicit allowlist CORS for split frontend/backend deployments
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const origin = req.headers.origin;
+    if (origin && isAllowedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   });
 
@@ -36,15 +66,7 @@ export async function createSharexServer() {
     pingTimeout: 20_000,
     cors: {
       origin: (origin, callback) => {
-        // Allow same-origin and local dev origins without wildcard credential leaks
-        if (!origin) return callback(null, true);
-        const appUrl = process.env.APP_URL;
-        if (
-          origin.startsWith('http://localhost:') ||
-          origin.startsWith('http://127.0.0.1:') ||
-          (appUrl && origin === appUrl) ||
-          /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin)
-        ) {
+        if (isAllowedOrigin(origin)) {
           return callback(null, true);
         }
         return callback(new Error('Origin not allowed by CORS'));

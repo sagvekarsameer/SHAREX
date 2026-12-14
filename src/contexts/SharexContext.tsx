@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { toast } from 'sonner';
 import { generateLocalIdentity, type LocalIdentity } from '../crypto/e2ee';
-import { emitWithAck, getSocket } from '../socket/socketClient';
+import { emitWithAck, getApiUrl, getSocket } from '../socket/socketClient';
 import type {
   CommandResult,
   EncryptedNote,
@@ -263,7 +263,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     void ensureIdentityReady();
-    void fetch('/api/ice-config')
+    void fetch(getApiUrl('/api/ice-config'))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;
