@@ -1,0 +1,6 @@
+{
+  "name": "SHAREX",
+  "description": "Secure, real-time, cross-device file sharing platform with end-to-end encryption, QR pairing, and instant media previews.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
