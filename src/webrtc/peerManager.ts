@@ -29,6 +29,11 @@ import {
   sanitizeFilename,
   unpackBinaryChunk,
 } from '../utils/protocol';
+import { createClientLogger } from '../utils/logger';
+
+const rtcLog = createClientLogger('webrtc');
+const txLog = createClientLogger('transfer');
+const RELAY_ACK_TIMEOUT_MS = 15_000;
 
 type ControlMessage =
   | {
@@ -188,7 +193,7 @@ export class PeerManager {
   private readonly incomingJobs = new Map<string, IncomingTransferJob>();
   private readonly pendingCommands = new Map<
     string,
-    { resolve: (res: CommandResult) => void; reject: (err: Error) => void; timer: number }
+    { peerId: string; resolve: (res: CommandResult) => void; reject: (err: Error) => void; timer: number }
   >();
   private destroyed = false;
 
@@ -268,8 +273,18 @@ export class PeerManager {
           cryptoSession.remoteFingerprint.toLowerCase() ===
           this.expectedHostFingerprint.toLowerCase();
       }
+      rtcLog.info('ECDH P-256 session established', {
+        peerId: peer.id,
+        deviceName: peer.deviceName,
+        safetyCode: cryptoSession.safetyCode,
+        fingerprintVerified: bundle.linkState.fingerprintVerified,
+      });
       this.emitLink(bundle);
-    } catch {
+    } catch (err) {
+      rtcLog.error('Failed to establish ECDH session', {
+        peerId: peer.id,
+        error: err instanceof Error ? err.message : 'Unknown crypto error',
+      });
       bundle.linkState.status = 'failed';
       this.emitLink(bundle);
       return;
@@ -295,6 +310,10 @@ export class PeerManager {
 
     pc.oniceconnectionstatechange = () => {
       bundle.linkState.iceConnectionState = pc.iceConnectionState;
+      rtcLog.info('ICE connection state changed', {
+        peerId: peer.id,
+        state: pc.iceConnectionState,
+      });
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
         void this.inspectSelectedCandidate(bundle);
       } else if (pc.iceConnectionState === 'disconnected') {
@@ -303,6 +322,7 @@ export class PeerManager {
           this.emitLink(bundle);
         }
       } else if (pc.iceConnectionState === 'failed') {
+        rtcLog.warn('Direct WebRTC ICE failed; switching to encrypted relay', { peerId: peer.id });
         this.activateEncryptedRelay(bundle);
       }
       this.emitLink(bundle);
@@ -368,6 +388,9 @@ export class PeerManager {
       bundle.relayFallbackTimer = undefined;
     }
     if (bundle.linkState.transport === 'p2p') return;
+    if (bundle.linkState.transport !== 'relay') {
+      rtcLog.info('Encrypted relay transport active', { peerId: bundle.peer.id });
+    }
     bundle.linkState.transport = 'relay';
     bundle.linkState.status = 'relay';
     this.emitLink(bundle);
@@ -389,6 +412,10 @@ export class PeerManager {
       }
       bundle.linkState.transport = 'p2p';
       bundle.linkState.status = 'connected';
+      rtcLog.info('Direct P2P DataChannel opened', {
+        peerId: bundle.peer.id,
+        deviceName: bundle.peer.deviceName,
+      });
       this.emitLink(bundle);
       const localFs = this.callbacks.getLocalFsIndex();
       if (localFs) {
@@ -398,6 +425,9 @@ export class PeerManager {
 
     dc.onclose = () => {
       if (this.peers.has(bundle.peer.id) && !this.destroyed) {
+        rtcLog.info('Direct P2P DataChannel closed; falling back to encrypted relay', {
+          peerId: bundle.peer.id,
+        });
         this.activateEncryptedRelay(bundle);
       }
     };
@@ -509,11 +539,23 @@ export class PeerManager {
     }
 
     if (bundle.linkState.transport === 'relay') {
+      if (!this.socket.connected) {
+        throw new Error('Signaling relay is disconnected. Reconnecting...');
+      }
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('Encrypted relay timed out waiting for acknowledgment.'));
+        }, RELAY_ACK_TIMEOUT_MS);
         this.socket.emit(
           'relay:ciphertext',
           { targetPeerId: peerId, kind: 'control', data: serialized },
           (ack?: { ok?: boolean }) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
             if (ack?.ok === false) reject(new Error('Relay delivery failed.'));
             else resolve();
           }
@@ -553,12 +595,24 @@ export class PeerManager {
     }
 
     if (bundle.linkState.transport === 'relay') {
+      if (!this.socket.connected) {
+        throw new Error('Signaling relay disconnected during transfer.');
+      }
       const b64 = bytesToBase64(new Uint8Array(frame));
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('Encrypted relay chunk delivery timed out.'));
+        }, RELAY_ACK_TIMEOUT_MS);
         this.socket.emit(
           'relay:ciphertext',
           { targetPeerId: peerId, kind: 'chunk', data: b64 },
           (ack?: { ok?: boolean }) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
             if (ack?.ok === false) reject(new Error('Encrypted relay interrupted.'));
             else resolve();
           }
@@ -661,7 +715,7 @@ export class PeerManager {
         this.pendingCommands.delete(reqId);
         reject(new Error('Remote command timed out after 10 seconds.'));
       }, 10_000);
-      this.pendingCommands.set(reqId, { resolve, reject, timer });
+      this.pendingCommands.set(reqId, { peerId, resolve, reject, timer });
     });
 
     await this.sendControl(peerId, {
@@ -739,6 +793,15 @@ export class PeerManager {
       };
       this.callbacks.onTransferUpsert(initialItem);
     }
+
+    txLog.info(isDirectPreview ? 'Starting direct media stream' : 'Starting outgoing transfer', {
+      transferId,
+      peerId,
+      fileName: safeName,
+      fileSize: file.size,
+      totalChunks,
+      transport: bundle.linkState.transport,
+    });
 
     try {
       await this.sendControl(peerId, {
@@ -869,6 +932,12 @@ export class PeerManager {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Transfer failed unexpectedly.';
+      txLog.warn('Outgoing transfer failed', {
+        transferId,
+        peerId,
+        purpose,
+        message,
+      });
       if (!isDirectPreview) {
         this.callbacks.onTransferPatch(transferId, {
           status: 'failed',
@@ -907,7 +976,9 @@ export class PeerManager {
       }
     }
 
-    this.callbacks.onTransferPatch(transferId, { status: 'transferring' });
+    if (job.purpose !== 'direct-preview') {
+      this.callbacks.onTransferPatch(transferId, { status: 'transferring' });
+    }
     await this.sendControl(job.peerId, { type: 'transfer-accept', transferId });
   }
 
@@ -1349,6 +1420,12 @@ export class PeerManager {
           err instanceof Error
             ? `Integrity verification failed: ${err.message}`
             : 'Encrypted chunk failed authentication.';
+        txLog.warn('Incoming chunk verification failed', {
+          transferId: job.transferId,
+          peerId: job.peerId,
+          purpose: job.purpose,
+          message,
+        });
         if (job.purpose === 'direct-preview' && job.previewEntryId) {
           this.callbacks.onDirectMediaError?.(job.peerId, job.previewEntryId, message);
         } else {
@@ -1411,6 +1488,16 @@ export class PeerManager {
       const blobUrl = URL.createObjectURL(blob);
       this.incomingJobs.delete(job.transferId);
 
+      txLog.info(
+        isDirectPreview ? 'Direct media stream ready' : 'Incoming transfer verified and complete',
+        {
+          transferId: job.transferId,
+          peerId: job.peerId,
+          fileName: job.fileName,
+          fileSize: job.fileSize,
+        }
+      );
+
       if (isDirectPreview && job.previewEntryId) {
         this.callbacks.onDirectMediaReady?.(job.peerId, job.previewEntryId, blob, blobUrl);
       } else {
@@ -1436,6 +1523,12 @@ export class PeerManager {
       await this.cleanupIncomingOpfs(job);
       this.incomingJobs.delete(job.transferId);
       const message = err instanceof Error ? err.message : 'Failed to verify received file.';
+      txLog.warn('Incoming transfer finalization failed', {
+        transferId: job.transferId,
+        peerId: job.peerId,
+        purpose: job.purpose,
+        message,
+      });
       if (isDirectPreview && job.previewEntryId) {
         this.callbacks.onDirectMediaError?.(job.peerId, job.previewEntryId, message);
       } else {
@@ -1596,6 +1689,10 @@ export class PeerManager {
   removePeer(peerId: string): void {
     const bundle = this.peers.get(peerId);
     if (!bundle) return;
+    rtcLog.info('Cleaning up disconnected peer session', {
+      peerId,
+      deviceName: bundle.peer.deviceName,
+    });
     if (bundle.relayFallbackTimer) {
       window.clearTimeout(bundle.relayFallbackTimer);
     }
@@ -1607,6 +1704,15 @@ export class PeerManager {
     }
     this.peers.delete(peerId);
 
+    // Reject any pending remote commands addressed to this peer
+    for (const [reqId, pending] of this.pendingCommands.entries()) {
+      if (pending.peerId === peerId) {
+        window.clearTimeout(pending.timer);
+        this.pendingCommands.delete(reqId);
+        pending.reject(new Error('Target device disconnected before command completed.'));
+      }
+    }
+
     // Fail any in-flight jobs to this peer
     for (const [id, job] of this.outgoingJobs.entries()) {
       if (job.peerId === peerId) {
@@ -1614,12 +1720,14 @@ export class PeerManager {
         job.acceptResolver?.(false);
         job.resumeResolver?.();
         this.outgoingJobs.delete(id);
-        this.callbacks.onTransferPatch(id, {
-          status: 'failed',
-          errorMessage: 'Receiving device disconnected.',
-          speedBytesPerSec: 0,
-          etaSeconds: null,
-        });
+        if (job.purpose !== 'direct-preview') {
+          this.callbacks.onTransferPatch(id, {
+            status: 'failed',
+            errorMessage: 'Receiving device disconnected.',
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
+        }
       }
     }
     for (const [id, job] of this.incomingJobs.entries()) {
@@ -1627,12 +1735,20 @@ export class PeerManager {
         job.cancelled = true;
         void this.cleanupIncomingOpfs(job);
         this.incomingJobs.delete(id);
-        this.callbacks.onTransferPatch(id, {
-          status: 'failed',
-          errorMessage: 'Sending device disconnected.',
-          speedBytesPerSec: 0,
-          etaSeconds: null,
-        });
+        if (job.purpose === 'direct-preview' && job.previewEntryId) {
+          this.callbacks.onDirectMediaError?.(
+            job.peerId,
+            job.previewEntryId,
+            'Sending device disconnected.'
+          );
+        } else {
+          this.callbacks.onTransferPatch(id, {
+            status: 'failed',
+            errorMessage: 'Sending device disconnected.',
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
+        }
       }
     }
   }
@@ -1643,6 +1759,12 @@ export class PeerManager {
     this.socket.off('signal:answer', this.handleSignalAnswer);
     this.socket.off('signal:ice', this.handleSignalIce);
     this.socket.off('relay:ciphertext', this.handleRelayCiphertext);
+
+    for (const [reqId, pending] of this.pendingCommands.entries()) {
+      window.clearTimeout(pending.timer);
+      this.pendingCommands.delete(reqId);
+      pending.reject(new Error('Session closed before command completed.'));
+    }
 
     for (const peerId of Array.from(this.peers.keys())) {
       this.removePeer(peerId);

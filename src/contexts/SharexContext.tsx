@@ -72,6 +72,10 @@ import {
   sanitizeFilename,
 } from '../utils/protocol';
 import { PeerManager } from '../webrtc/peerManager';
+import { createClientLogger } from '../utils/logger';
+
+const roomLog = createClientLogger('room');
+const mediaLog = createClientLogger('media');
 
 type LocalFileSource =
   | { kind: 'file'; file: File }
@@ -265,11 +269,20 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
   const ensureIdentityReady = useCallback(async (): Promise<LocalIdentity> => {
     if (identityRef.current) return identityRef.current;
     if (!identityPromiseRef.current) {
-      identityPromiseRef.current = generateLocalIdentity().then((id) => {
-        identityRef.current = id;
-        setIdentity(id);
-        return id;
-      });
+      identityPromiseRef.current = generateLocalIdentity()
+        .then((id) => {
+          identityRef.current = id;
+          setIdentity(id);
+          roomLog.info('Local ECDH identity ready', { fingerprintPrefix: id.fingerprint.slice(0, 8) });
+          return id;
+        })
+        .catch((err) => {
+          identityPromiseRef.current = null;
+          roomLog.error('Failed to generate local crypto identity', {
+            error: err instanceof Error ? err.message : 'Web Crypto unavailable',
+          });
+          throw err;
+        });
     }
     return identityPromiseRef.current;
   }, []);
@@ -580,6 +593,11 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       peer: PeerInfo;
       autoApproved?: boolean;
     }) => {
+      roomLog.info('Peer joined room', {
+        peerId: peer.id,
+        deviceName: peer.deviceName,
+        autoApproved: Boolean(autoApproved),
+      });
       toast.success(
         autoApproved
           ? `${peer.deviceName} auto-connected (Trusted device)`
@@ -588,6 +606,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     };
 
     const onPeerLeft = ({ peerId }: { peerId: string }) => {
+      roomLog.info('Peer left room', { peerId });
       peerManagerRef.current?.removePeer(peerId);
       for (const entry of Object.values(directMediaCacheRef.current)) {
         if (entry.target === peerId && entry.blobUrl) {
@@ -605,6 +624,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       pendingPeer: { deviceName: string };
       room?: RoomSnapshot;
     }) => {
+      roomLog.info('Approval requested by peer', { deviceName: pendingPeer.deviceName });
       if (updatedRoom) {
         dispatch(setRoomAction(updatedRoom));
       }
@@ -618,6 +638,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       room: RoomSnapshot;
       selfPeerId: string;
     }) => {
+      roomLog.info('Approved by host and entered room', {
+        roomCode: joinedRoom.code,
+        peerCount: joinedRoom.peers.length,
+      });
       dispatch(setPendingApprovalCodeAction(null));
       dispatch(setSelfPeerIdAction(myId));
       dispatch(setRoomAction(joinedRoom));
@@ -625,16 +649,19 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     };
 
     const onRejected = ({ message }: { message: string }) => {
+      roomLog.warn('Join request declined by host', { message });
       dispatch(setPendingApprovalCodeAction(null));
       toast.error(message || 'Your connection request was declined.');
     };
 
     const onKicked = ({ message }: { message: string }) => {
+      roomLog.warn('Disconnected from room by host', { message });
       cleanupRoomState();
       toast.error(message || 'You were disconnected by the host.');
     };
 
     const onEnded = ({ message }: { message: string }) => {
+      roomLog.info('Session ended', { message });
       cleanupRoomState();
       toast.info(message || 'This session has ended.');
     };
@@ -691,9 +718,11 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     });
 
     if (!res.ok || !res.room || !res.selfPeerId) {
+      roomLog.warn('Room creation failed', { message: res.message });
       throw new Error(res.message || 'Could not create transfer room.');
     }
 
+    roomLog.info('Room created', { roomCode: res.room.code, selfPeerId: res.selfPeerId });
     dispatch(setSelfPeerIdAction(res.selfPeerId));
     dispatch(setRoomAction(res.room));
     return res.room;
@@ -736,16 +765,23 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (!res.ok) {
+        roomLog.warn('Room join failed', { roomCode: cleanCode, message: res.message });
         throw new Error(res.message || 'Unable to join room.');
       }
 
       if (res.status === 'pending' && res.roomCode) {
+        roomLog.info('Awaiting host approval to join room', { roomCode: res.roomCode });
         dispatch(setPendingApprovalCodeAction(res.roomCode));
         dispatch(setSelfPeerIdAction(res.selfPeerId || null));
         return { status: 'pending', roomCode: res.roomCode };
       }
 
       if (res.room && res.selfPeerId) {
+        roomLog.info('Joined room', {
+          roomCode: res.room.code,
+          autoApproved: Boolean(res.autoApproved),
+          peerCount: res.room.peers.length,
+        });
         dispatch(setSelfPeerIdAction(res.selfPeerId));
         dispatch(setRoomAction(res.room));
         if (res.autoApproved) {
@@ -999,10 +1035,18 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       dispatch(setLocalSharedFsAction(index));
 
       await peerManagerRef.current?.broadcastSharedFsIndex(index);
+      mediaLog.info('Mounted local directory for sharing', {
+        rootName: index.rootName,
+        fileCount: sources.size,
+        writable,
+      });
       toast.success(`Sharing folder "${index.rootName}" (${sources.size} files)`);
       return true;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return true;
+      mediaLog.warn('Local directory mount failed', {
+        error: err instanceof Error ? err.message : 'Unknown error',
+      });
       return false;
     }
   }, [dispatch, revokeLocalDirectMediaCache]);
@@ -1024,6 +1068,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       dispatch(setLocalSharedFsAction(index));
 
       await peerManagerRef.current?.broadcastSharedFsIndex(index);
+      mediaLog.info('Mounted local files for sharing', {
+        rootName: index.rootName,
+        fileCount: sources.size,
+      });
       toast.success(
         `Shared "${index.rootName}" (${sources.size} ${sources.size === 1 ? 'file' : 'files'})`
       );
@@ -1039,6 +1087,7 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     setCanWriteLocalFs(false);
     dispatch(setLocalSharedFsAction(null));
     await peerManagerRef.current?.broadcastSharedFsIndex(null);
+    mediaLog.info('Unmounted local shared folder');
     toast.info('Local folder sharing stopped');
   }, [dispatch, revokeLocalDirectMediaCache]);
 
@@ -1075,11 +1124,23 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
 
       const cached = directMediaCacheRef.current[cacheKey];
       if (cached && cached.status === 'ready' && cached.blobUrl) {
+        mediaLog.info('Serving direct media from Redux cache', {
+          fileName: entry.name,
+          category,
+          target,
+        });
         return; // Instant 0ms playback from Redux memory cache!
       }
       if (cached && cached.status === 'loading') {
         return; // Already streaming in-flight
       }
+
+      mediaLog.info('Opening direct media viewer', {
+        fileName: entry.name,
+        fileSize: entry.size,
+        category,
+        target,
+      });
 
       if (target === 'local') {
         dispatch(
@@ -1117,12 +1178,14 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
             })
           );
         } catch (err) {
+          const message = err instanceof Error ? err.message : 'Could not open local file.';
+          mediaLog.warn('Local direct media open failed', { fileName: entry.name, message });
           dispatch(
             patchDirectMedia({
               cacheKey,
               patch: {
                 status: 'error',
-                errorMessage: err instanceof Error ? err.message : 'Could not open local file.',
+                errorMessage: message,
               },
             })
           );
@@ -1149,6 +1212,10 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
 
       const manager = peerManagerRef.current;
       if (!manager) {
+        mediaLog.warn('Direct media stream requested without active peer connection', {
+          target,
+          fileName: entry.name,
+        });
         dispatch(
           patchDirectMedia({
             cacheKey,
@@ -1166,6 +1233,11 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Unable to stream media from remote device.';
+        mediaLog.warn('Remote direct media request failed', {
+          target,
+          fileName: entry.name,
+          message,
+        });
         dispatch(
           patchDirectMedia({
             cacheKey,

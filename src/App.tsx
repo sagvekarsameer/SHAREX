@@ -8,6 +8,7 @@ import { store } from './store';
 import { LandingPage } from './pages/LandingPage';
 import { RoomDashboardPage } from './pages/RoomDashboardPage';
 import { JoinPage } from './pages/JoinPage';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 
 export default function App() {
   return (
@@ -23,6 +24,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
+          <OfflineIndicator />
           <Toaster
             position="bottom-right"
             toastOptions={{

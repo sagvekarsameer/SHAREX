@@ -1,5 +1,8 @@
 import axios from 'axios';
 import { getServerBaseUrl } from '../socket/socketClient';
+import { createClientLogger } from '../utils/logger';
+
+const log = createClientLogger('api');
 
 export interface IceConfigResponse {
   iceServers: RTCIceServer[];
@@ -38,6 +41,21 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+function logApiFailure(endpoint: string, err: unknown): void {
+  if (axios.isAxiosError(err)) {
+    log.warn('API request failed', {
+      endpoint,
+      status: err.response?.status,
+      code: err.code,
+    });
+  } else {
+    log.warn('API request failed', {
+      endpoint,
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
+  }
+}
+
 export async function fetchIceConfig(): Promise<IceConfigResponse | null> {
   try {
     const { data } = await apiClient.get<IceConfigResponse>('/api/ice-config', {
@@ -50,7 +68,8 @@ export async function fetchIceConfig(): Promise<IceConfigResponse | null> {
       };
     }
     return null;
-  } catch {
+  } catch (err) {
+    logApiFailure('/api/ice-config', err);
     return null;
   }
 }
@@ -59,7 +78,8 @@ export async function fetchServerHealth(): Promise<ServerHealthResponse | null> 
   try {
     const { data } = await apiClient.get<ServerHealthResponse>('/api/health');
     return data?.ok ? data : null;
-  } catch {
+  } catch (err) {
+    logApiFailure('/api/health', err);
     return null;
   }
 }
@@ -69,7 +89,8 @@ export async function fetchRoomStatus(roomCode: string): Promise<RoomStatusRespo
     const clean = encodeURIComponent(roomCode.trim());
     const { data } = await apiClient.get<RoomStatusResponse>(`/api/rooms/${clean}/status`);
     return data?.ok ? data : null;
-  } catch {
+  } catch (err) {
+    logApiFailure('/api/rooms/:code/status', err);
     return null;
   }
 }

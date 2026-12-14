@@ -16,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { useSharex } from '../../contexts/SharexContext';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -40,6 +42,7 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
     leaveRoom,
   } = useSharex();
 
+  const { isInstalled } = usePWAInstall();
   const [nameDraft, setNameDraft] = useState(settings.deviceName);
   const [savingName, setSavingName] = useState(false);
   const [revealKeys, setRevealKeys] = useState(false);
@@ -106,6 +109,21 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-7">
+              {/* Install as Desktop / Mobile App */}
+              {!isInstalled && (
+                <div className="rounded-xl bg-[#CFD661]/30 border border-[#324E90]/20 p-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#1B2D5B]">
+                      Use SHAREX as an App
+                    </h3>
+                    <p className="text-xs text-[#324E90]/90 mt-0.5 leading-relaxed">
+                      Install directly on your PC desktop or phone home screen for one-tap sharing.
+                    </p>
+                  </div>
+                  <PWAInstallButton variant="settings" label="Install SHAREX App" />
+                </div>
+              )}
+
               {/* Rename Device */}
               <form onSubmit={handleRenameSubmit} className="space-y-2.5">
                 <label

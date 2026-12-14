@@ -1,10 +1,14 @@
 import http from 'node:http';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { getServerConfig } from './config/env';
 import { RoomManager, hashNetworkAddress } from './services/roomManager';
 import { attachSignalingHandlers } from './sockets/signalingHandler';
 import { initRedisBackend } from './services/redisStore';
+import { createServerLogger } from './utils/logger';
+
+const apiLog = createServerLogger('api');
+const corsLog = createServerLogger('cors');
 
 export interface CreateSharexServerOptions {
   /** When true (standalone backend deploy on Render), serves a JSON status payload on GET /. */
@@ -57,18 +61,49 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     );
   };
 
-  // Security headers + explicit allowlist CORS for split frontend/backend deployments
+  // Security headers, request latency/error logging, and explicit allowlist CORS
   app.use((req, res, next) => {
+    const startedAt = Date.now();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
     const origin = req.headers.origin;
-    if (origin && isAllowedOrigin(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (origin) {
+      if (isAllowedOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      } else {
+        corsLog.warn('Blocked HTTP request from disallowed origin', {
+          origin,
+          method: req.method,
+          path: req.path,
+        });
+      }
     }
+
+    if (req.path.startsWith('/api/')) {
+      res.on('finish', () => {
+        const durationMs = Date.now() - startedAt;
+        if (res.statusCode >= 500) {
+          apiLog.error('API request failed', {
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            durationMs,
+          });
+        } else if (res.statusCode >= 400) {
+          apiLog.warn('API request rejected', {
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            durationMs,
+          });
+        }
+      });
+    }
+
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -93,10 +128,18 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
         if (isAllowedOrigin(origin)) {
           return callback(null, true);
         }
+        corsLog.warn('Blocked Socket.IO handshake from disallowed origin', { origin });
         return callback(new Error('Origin not allowed by CORS'));
       },
       methods: ['GET', 'POST'],
     },
+  });
+
+  io.engine.on('connection_error', (err: { code?: number; message?: string }) => {
+    apiLog.warn('Socket.IO engine connection error', {
+      code: err.code,
+      message: err.message,
+    });
   });
 
   const redisBackend = await initRedisBackend(io);
@@ -121,31 +164,40 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     });
   });
 
-  app.get('/api/rooms/:code/status', async (req, res) => {
-    const rawIp =
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0].trim()
-        : req.ip) || '127.0.0.1';
-    const rateKey = `status:${hashNetworkAddress(rawIp)}`;
-    const distributedRate = await redisBackend.checkDistributedRateLimit(
-      rateKey,
-      config.joinRateLimitWindowMs,
-      config.joinRateLimitMaxAttempts
-    );
-    const rate = distributedRate ?? roomManager.checkRateLimit(rateKey);
-    if (!rate.allowed) {
-      res.status(429).json({ ok: false, message: 'Too many requests. Please try again shortly.' });
-      return;
-    }
+  app.get('/api/rooms/:code/status', async (req, res, next) => {
+    try {
+      const rawIp =
+        (typeof req.headers['x-forwarded-for'] === 'string'
+          ? req.headers['x-forwarded-for'].split(',')[0].trim()
+          : req.ip) || '127.0.0.1';
+      const netHash = hashNetworkAddress(rawIp);
+      const rateKey = `status:${netHash}`;
+      const distributedRate = await redisBackend.checkDistributedRateLimit(
+        rateKey,
+        config.joinRateLimitWindowMs,
+        config.joinRateLimitMaxAttempts
+      );
+      const rate = distributedRate ?? roomManager.checkRateLimit(rateKey);
+      if (!rate.allowed) {
+        apiLog.warn('Room status endpoint rate limit exceeded', {
+          netHash,
+          retryAfterMs: rate.retryAfterMs,
+        });
+        res.status(429).json({ ok: false, message: 'Too many requests. Please try again shortly.' });
+        return;
+      }
 
-    const code = String(req.params.code || '');
-    const localStatus = roomManager.getRoomStatus(code);
-    if (localStatus.exists) {
-      res.json({ ok: true, ...localStatus });
-      return;
+      const code = String(req.params.code || '');
+      const localStatus = roomManager.getRoomStatus(code);
+      if (localStatus.exists) {
+        res.json({ ok: true, ...localStatus });
+        return;
+      }
+      const cached = await redisBackend.getCachedRoomStatus(code);
+      res.json({ ok: true, ...(cached ?? localStatus) });
+    } catch (err) {
+      next(err);
     }
-    const cached = await redisBackend.getCachedRoomStatus(code);
-    res.json({ ok: true, ...(cached ?? localStatus) });
   });
 
   if (options.standalone) {
@@ -159,7 +211,42 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     });
   }
 
+  // Express error handling middleware (clean JSON on malformed bodies or unexpected errors)
+  app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, _next: NextFunction) => {
+    const isBodyParseError =
+      err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400);
+    if (isBodyParseError) {
+      apiLog.warn('Malformed JSON request body', { method: req.method, path: req.path });
+      res.status(400).json({ ok: false, code: 'INVALID_JSON', message: 'Invalid JSON request payload.' });
+      return;
+    }
+
+    const status = typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+    apiLog.error('Unhandled Express error', {
+      method: req.method,
+      path: req.path,
+      status,
+      error: err.message,
+    });
+    res.status(status).json({
+      ok: false,
+      code: 'INTERNAL_ERROR',
+      message: status >= 500 ? 'Internal server error.' : err.message,
+    });
+  });
+
+  apiLog.info('Server initialized', {
+    standalone: Boolean(options.standalone),
+    isProduction: config.isProduction,
+    corsAllowlistCount: extraCorsOrigins.length,
+    hasTurnConfigured: config.hasTurnConfigured,
+    redisConnected: redisBackend.isConnected(),
+  });
+
   const shutdown = async (): Promise<void> => {
+    apiLog.info('Shutting down signaling server', {
+      activeRooms: roomManager.getActiveRoomCount(),
+    });
     stopSignaling();
     await redisBackend.close();
     await new Promise<void>((resolve) => {

@@ -537,7 +537,61 @@ describe('Frontend React Production Component Render Verification', () => {
     );
     assert.ok(landingHtml.includes('Start Sharing'));
     assert.ok(landingHtml.includes('Join with Code'));
+    assert.ok(landingHtml.includes('Install App'));
     assert.ok(!landingHtml.includes('REDIS_URL'));
     assert.ok(!landingHtml.includes('TURN_CREDENTIAL'));
   });
+
+  test('PWAInstallButton renders install CTA and required PNG/SVG app icon assets exist', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { PWAInstallButton } = await import('../src/components/pwa/PWAInstallButton');
+    const { OfflineIndicator } = await import('../src/components/pwa/OfflineIndicator');
+
+    const btnHtml = renderToStaticMarkup(<PWAInstallButton variant="inline" label="Install App" />);
+    assert.ok(btnHtml.includes('Install App'));
+    assert.ok(btnHtml.includes('pwa-install-button'));
+
+    // Online by default in Node environment -> OfflineIndicator renders nothing
+    const offlineHtml = renderToStaticMarkup(<OfflineIndicator />);
+    assert.equal(offlineHtml, '');
+
+    // Verify all PWA PNG & SVG icon assets exist and have valid PNG headers
+    const requiredPngs = [
+      { file: 'public/pwa-192x192.png', width: 192, height: 192 },
+      { file: 'public/pwa-512x512.png', width: 512, height: 512 },
+      { file: 'public/pwa-maskable-512x512.png', width: 512, height: 512 },
+      { file: 'public/apple-touch-icon.png', width: 180, height: 180 },
+    ];
+    for (const icon of requiredPngs) {
+      const fullPath = path.resolve(process.cwd(), icon.file);
+      assert.ok(fs.existsSync(fullPath), `Missing PWA icon ${icon.file}`);
+      const buf = fs.readFileSync(fullPath);
+      // PNG magic bytes 89 50 4E 47
+      assert.equal(buf[0], 0x89);
+      assert.equal(buf[1], 0x50);
+      assert.equal(buf[2], 0x4e);
+      assert.equal(buf[3], 0x47);
+      assert.equal(buf.readUInt32BE(16), icon.width);
+      assert.equal(buf.readUInt32BE(20), icon.height);
+    }
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/icon.svg')));
+  });
+
+  test('client logger sanitizes sensitive keys and invite token query parameters', async () => {
+    const { sanitizeClientMeta } = await import('../src/utils/logger');
+    const clean = sanitizeClientMeta({
+      roomCode: 'K7P9MX',
+      joinToken: 'super-secret-join-token',
+      privateKey: 'raw-key-material',
+      ciphertext: 'encrypted-bytes',
+      url: 'https://sharex.app/join/K7P9MX?t=secretToken123#fp=abc',
+    });
+    assert.equal(clean?.roomCode, 'K7P9MX');
+    assert.equal(clean?.joinToken, '[REDACTED]');
+    assert.equal(clean?.privateKey, '[REDACTED]');
+    assert.equal(clean?.ciphertext, '[REDACTED]');
+    assert.ok(typeof clean?.url === 'string' && !clean.url.includes('secretToken123'));
+  });
 });
+

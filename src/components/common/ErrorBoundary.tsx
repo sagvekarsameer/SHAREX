@@ -1,5 +1,8 @@
 import React from 'react';
 import { RefreshCw, ShieldAlert } from 'lucide-react';
+import { createClientLogger } from '../../utils/logger';
+
+const log = createClientLogger('error-boundary');
 
 interface State {
   hasError: boolean;
@@ -13,8 +16,11 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return { hasError: true, message: error?.message || 'An unexpected rendering error occurred.' };
   }
 
-  componentDidCatch(error: Error): void {
-    console.error('[SHAREX ErrorBoundary]', error);
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    log.error('React render error caught', {
+      message: error?.message,
+      componentStack: info?.componentStack?.trim().slice(0, 200),
+    });
   }
 
   render() {

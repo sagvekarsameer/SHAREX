@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SHAREX App Icon">
+  <defs>
+    <linearGradient id="sharexBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#324E90" />
+      <stop offset="100%" stop-color="#1B2D5B" />
+    </linearGradient>
+    <linearGradient id="sharexAccent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#CFD661" />
+      <stop offset="100%" stop-color="#E7EC8D" />
+    </linearGradient>
+  </defs>
+  <!-- Rounded square app icon base -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sharexBg)" />
+  <rect x="28" y="28" width="456" height="456" rx="100" fill="none" stroke="#53A2C7" stroke-opacity="0.35" stroke-width="8" />
+
+  <!-- Bidirectional fast transfer chevrons (SHAREX X-mark) -->
+  <!-- Upper right flow (Chartreuse Gold) -->
+  <path
+    d="M132 192 H344 M284 132 L352 192 L284 252"
+    fill="none"
+    stroke="url(#sharexAccent)"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Lower left flow (Cerulean Sky + Sunlit Cream highlight) -->
+  <path
+    d="M380 320 H168 M228 260 L160 320 L228 380"
+    fill="none"
+    stroke="#53A2C7"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Center sync node -->
+  <circle cx="256" cy="256" r="24" fill="#FBFDD8" />
+  <circle cx="256" cy="256" r="10" fill="#324E90" />
+</svg>

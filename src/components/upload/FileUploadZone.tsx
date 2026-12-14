@@ -82,51 +82,45 @@ export function FileUploadZone() {
   };
 
   return (
-    <section
-      aria-label="Upload Files"
-      className="rounded-2xl bg-white border border-[#324E90]/18 p-5 sm:p-6"
-    >
-      <div className="flex items-center justify-between gap-3 mb-4">
-        <div>
-          <h2 className="font-display text-base font-semibold text-[#1B2D5B]">Send Files</h2>
-          <p className="text-xs text-[#4A628A] mt-0.5">
-            Drop videos, photos, code, or documents to stream at full speed
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={open}
-          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FBFDD8] border border-[#324E90]/25 text-xs font-semibold text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-        >
-          <FolderUp className="w-4 h-4 text-[#324E90]" />
-          Browse Files
-        </button>
-      </div>
-
-      {/* Dropzone Area */}
+    <section aria-label="Upload Files" className="space-y-4">
+      {/* Single-elevation clean dropzone — zero nested boxes */}
       <div
         {...getRootProps()}
         data-testid="file-dropzone"
-        className={`relative rounded-2xl border-2 border-dashed px-5 py-8 sm:py-10 text-center cursor-pointer transition-all ${
+        className={`relative rounded-2xl border transition-all px-6 py-9 sm:py-12 text-center cursor-pointer ${
           isDragActive
-            ? 'border-[#324E90] bg-[#CFD661]/30 scale-[0.995]'
-            : 'border-[#53A2C7]/60 bg-[#FBFDD8]/55 hover:border-[#324E90]/70'
+            ? 'border-[#324E90] bg-[#CFD661]/25 scale-[0.995]'
+            : 'border-[#324E90]/16 bg-white hover:border-[#53A2C7] shadow-2xs'
         }`}
       >
         <input {...getInputProps()} aria-label="Select files to transfer" />
+
         <motion.div
           animate={isDragActive ? { scale: 1.06, y: -2 } : { scale: 1, y: 0 }}
           transition={{ duration: 0.16 }}
-          className="w-12 h-12 rounded-2xl bg-[#324E90] text-[#CFD661] flex items-center justify-center mx-auto mb-3.5"
+          className="w-12 h-12 rounded-2xl bg-[#324E90] text-[#CFD661] flex items-center justify-center mx-auto mb-4"
         >
           <UploadCloud className="w-6 h-6" />
         </motion.div>
-        <p className="text-sm sm:text-base font-semibold text-[#1B2D5B] mb-1">
-          {isDragActive ? 'Release to add files' : 'Drag and drop files here'}
+
+        <h2 className="font-display text-base sm:text-lg font-semibold text-[#1B2D5B] mb-1">
+          {isDragActive ? 'Release to add files' : 'Send files'}
+        </h2>
+        <p className="text-xs sm:text-sm text-[#4A628A] mb-5">
+          Drop photos, videos, or documents here, or choose from your device
         </p>
-        <p className="text-xs text-[#4A628A]">
-          Videos, photos, PDFs, code, archives, or documents · Parallel 64 KB E2EE streaming
-        </p>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            open();
+          }}
+          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#FAFDF2] border border-[#324E90]/20 text-xs sm:text-sm font-semibold text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+        >
+          <FolderUp className="w-4 h-4 text-[#324E90]" />
+          <span>Choose Files</span>
+        </button>
       </div>
 
       {/* Staged Files Queue */}
@@ -136,11 +130,11 @@ export function FileUploadZone() {
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
-            className="mt-5 space-y-4 overflow-hidden"
+            className="rounded-2xl bg-white border border-[#324E90]/14 p-4 sm:p-5 space-y-4 overflow-hidden"
           >
             <div className="flex items-center justify-between text-xs text-[#4A628A]">
               <span className="font-semibold text-[#1B2D5B] tabular-nums">
-                {staged.length} {staged.length === 1 ? 'file' : 'files'} selected ·{' '}
+                {staged.length} {staged.length === 1 ? 'file' : 'files'} ready ·{' '}
                 <span className="font-mono text-[#324E90]">{formatBytes(totalSize)}</span>
               </span>
               <button
@@ -148,15 +142,15 @@ export function FileUploadZone() {
                 onClick={() => setStaged([])}
                 className="text-xs font-medium text-[#4A628A] hover:text-[#324E90] transition-colors"
               >
-                Clear all
+                Clear
               </button>
             </div>
 
-            <ul className="max-h-56 overflow-y-auto divide-y divide-[#324E90]/12 rounded-xl bg-[#FBFDD8]/55 border border-[#324E90]/18 px-3">
+            <ul className="max-h-56 overflow-y-auto divide-y divide-[#324E90]/10">
               {staged.map((item) => (
                 <li
                   key={item.id}
-                  className="py-2.5 flex items-center justify-between gap-3"
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <FileTypeBadge
@@ -165,7 +159,9 @@ export function FileUploadZone() {
                       size="sm"
                     />
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#1B2D5B] truncate">{item.file.name}</p>
+                      <p className="text-sm font-medium text-[#1B2D5B] truncate">
+                        {item.file.name}
+                      </p>
                       <p className="text-xs text-[#4A628A] font-mono tabular-nums">
                         {formatBytes(item.file.size)}
                       </p>
@@ -183,10 +179,10 @@ export function FileUploadZone() {
               ))}
             </ul>
 
-            {/* Recipient Selection (shown when 2+ peers connected) */}
+            {/* Recipient Selection (when 2+ peers connected) */}
             {readyPeers.length > 1 && (
-              <div className="space-y-2">
-                <span className="block text-xs text-[#4A628A]">Send to devices</span>
+              <div className="space-y-2 pt-2 border-t border-[#324E90]/10">
+                <span className="block text-xs text-[#4A628A]">Send to</span>
                 <div className="flex flex-wrap gap-2">
                   {readyPeers.map((peer) => {
                     const active = selectedPeerIds.includes(peer.id);
@@ -198,7 +194,7 @@ export function FileUploadZone() {
                         className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                           active
                             ? 'bg-[#324E90] border-[#324E90] text-[#FBFDD8]'
-                            : 'bg-[#FBFDD8]/60 border-[#324E90]/20 text-[#1B2D5B] hover:border-[#324E90]'
+                            : 'bg-[#FAFDF2] border-[#324E90]/18 text-[#1B2D5B] hover:border-[#324E90]'
                         }`}
                       >
                         {peer.deviceName}
@@ -210,11 +206,11 @@ export function FileUploadZone() {
             )}
 
             {/* Send Action */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#324E90]/10">
               <p className="text-xs text-[#4A628A]">
                 {readyPeers.length === 0
-                  ? 'Connect another device to start transferring.'
-                  : `Ready to encrypt and send to ${selectedPeerIds.length} ${
+                  ? 'Connect another device to start sending.'
+                  : `Sending encrypted to ${selectedPeerIds.length} ${
                       selectedPeerIds.length === 1 ? 'device' : 'devices'
                     }`}
               </p>

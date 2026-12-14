@@ -10,8 +10,12 @@ import {
   SignalOfferPayloadSchema,
   UpdateTrustedPayloadSchema,
 } from '../types/signaling';
-import { RoomManager, hashNetworkAddress } from '../services/roomManager';
+import { RoomManager, hashNetworkAddress, normalizeRoomCode } from '../services/roomManager';
 import type { RedisBackendLayer } from '../services/redisStore';
+import { createServerLogger } from '../utils/logger';
+
+const socketLog = createServerLogger('socket');
+const roomLog = createServerLogger('room');
 
 type AckFn = (response: Record<string, unknown>) => void;
 
@@ -38,6 +42,10 @@ export function attachSignalingHandlers(
   const sweepTimer = setInterval(() => {
     const expired = roomManager.sweepExpiredRooms();
     for (const item of expired) {
+      roomLog.info('Room expired automatically', {
+        roomCode: item.code,
+        affectedPeers: item.affectedPeerIds.length,
+      });
       void redisBackend?.deleteRoomCache(item.code);
       io.to(item.code).emit('room:ended', {
         reason: 'expired',
@@ -53,6 +61,42 @@ export function attachSignalingHandlers(
   io.on('connection', (socket) => {
     const clientIp = getSocketIp(socket);
     const networkHash = hashNetworkAddress(clientIp);
+    socketLog.info('Peer connected', {
+      peerId: socket.id,
+      netHash: networkHash,
+      transport: socket.conn.transport.name,
+    });
+
+    const handleLeave = () => {
+      const left = roomManager.leavePeer(socket.id);
+      if (!left.roomCode) return;
+      socket.leave(left.roomCode);
+
+      if (left.roomEnded) {
+        roomLog.info('Room closed (empty)', { roomCode: left.roomCode, peerId: socket.id });
+        void redisBackend?.deleteRoomCache(left.roomCode);
+        for (const pendingId of left.affectedPeerIds || []) {
+          io.to(pendingId).emit('room:ended', {
+            reason: 'empty',
+            message: 'The room has closed.',
+          });
+        }
+        return;
+      }
+
+      if (left.room) {
+        roomLog.info(left.wasPending ? 'Pending peer withdrew' : 'Peer left room', {
+          roomCode: left.roomCode,
+          peerId: socket.id,
+          remainingPeers: left.room.peers.length,
+        });
+        void redisBackend?.cacheRoomSnapshot(left.room);
+        io.to(left.roomCode).emit('room:updated', { room: left.room });
+        if (!left.wasPending) {
+          io.to(left.roomCode).emit('room:peer-left', { peerId: socket.id });
+        }
+      }
+    };
 
     socket.on('nearby:discover', (_payload: unknown, ack?: unknown) => {
       const rooms = roomManager.getNearbyRooms(networkHash, socket.id);
@@ -62,6 +106,10 @@ export function attachSignalingHandlers(
     socket.on('room:create', (rawPayload: unknown, ack?: unknown) => {
       const parsed = CreateRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        roomLog.warn('Invalid room:create payload', {
+          peerId: socket.id,
+          issue: parsed.error.issues[0]?.message,
+        });
         safeAck(ack, {
           ok: false,
           code: 'INVALID_PAYLOAD',
@@ -70,10 +118,8 @@ export function attachSignalingHandlers(
         return;
       }
 
-      const prevRoom = roomManager.getRoomCodeForPeer(socket.id);
-      if (prevRoom) {
-        socket.leave(prevRoom);
-      }
+      // Cleanly notify previous room peers if this socket was already in another room
+      handleLeave();
 
       const snapshot = roomManager.createRoom({
         hostId: socket.id,
@@ -90,12 +136,24 @@ export function attachSignalingHandlers(
 
       socket.join(snapshot.code);
       void redisBackend?.cacheRoomSnapshot(snapshot);
+      roomLog.info('Room created', {
+        roomCode: snapshot.code,
+        hostPeerId: socket.id,
+        deviceType: parsed.data.deviceType,
+        requireApproval: snapshot.requireApproval,
+        activeRooms: roomManager.getActiveRoomCount(),
+      });
       safeAck(ack, { ok: true, room: snapshot, selfPeerId: socket.id });
     });
 
     socket.on('room:join', (rawPayload: unknown, ack?: unknown) => {
       const rate = roomManager.checkRateLimit(`join:${networkHash}`);
       if (!rate.allowed) {
+        roomLog.warn('Socket room:join rate limited', {
+          peerId: socket.id,
+          netHash: networkHash,
+          retryAfterMs: rate.retryAfterMs,
+        });
         safeAck(ack, {
           ok: false,
           code: 'RATE_LIMITED',
@@ -106,12 +164,23 @@ export function attachSignalingHandlers(
 
       const parsed = JoinRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        roomLog.warn('Invalid room:join payload', {
+          peerId: socket.id,
+          issue: parsed.error.issues[0]?.message,
+        });
         safeAck(ack, {
           ok: false,
           code: 'INVALID_PAYLOAD',
           message: parsed.error.issues[0]?.message || 'Please enter a valid 6-character room code.',
         });
         return;
+      }
+
+      // If switching from another room, cleanly notify previous room peers first
+      const targetCode = normalizeRoomCode(parsed.data.roomCode);
+      const existingRoom = roomManager.getRoomCodeForPeer(socket.id);
+      if (existingRoom && existingRoom !== targetCode) {
+        handleLeave();
       }
 
       const result = roomManager.joinRoom({
@@ -126,11 +195,21 @@ export function attachSignalingHandlers(
       });
 
       if (result.status === 'error') {
+        roomLog.warn('Room join rejected', {
+          roomCode: targetCode,
+          peerId: socket.id,
+          code: result.code,
+        });
         safeAck(ack, { ok: false, code: result.code, message: result.message });
         return;
       }
 
       if (result.status === 'pending') {
+        roomLog.info('Peer queued for host approval', {
+          roomCode: result.roomCode,
+          peerId: socket.id,
+          deviceType: parsed.data.deviceType,
+        });
         io.to(result.hostId).emit('room:updated', { room: result.room });
         io.to(result.hostId).emit('room:approval-requested', {
           pendingPeer: result.pendingPeer,
@@ -146,6 +225,13 @@ export function attachSignalingHandlers(
       }
 
       socket.join(result.room.code);
+      void redisBackend?.cacheRoomSnapshot(result.room);
+      roomLog.info('Peer joined room', {
+        roomCode: result.room.code,
+        peerId: socket.id,
+        autoApproved: result.autoApproved,
+        peerCount: result.room.peers.length,
+      });
       socket.to(result.room.code).emit('room:updated', { room: result.room });
       socket.to(result.room.code).emit('room:peer-joined', {
         peer: result.peer,
@@ -173,6 +259,11 @@ export function attachSignalingHandlers(
         parsed.data.rememberDevice
       );
       if (!res.ok) {
+        roomLog.warn('Peer approval failed', {
+          hostPeerId: socket.id,
+          targetPeerId: parsed.data.peerId,
+          reason: res.message,
+        });
         safeAck(ack, { ok: false, message: res.message });
         return;
       }
@@ -185,6 +276,12 @@ export function attachSignalingHandlers(
       io.to(res.room.code).emit('room:updated', { room: res.room });
       void redisBackend?.cacheRoomSnapshot(res.room);
       socket.to(res.room.code).emit('room:peer-joined', { peer: res.peer, autoApproved: false });
+      roomLog.info('Host approved peer', {
+        roomCode: res.room.code,
+        peerId: res.peer.id,
+        rememberDevice: Boolean(parsed.data.rememberDevice),
+        peerCount: res.room.peers.length,
+      });
       safeAck(ack, { ok: true, room: res.room, peer: res.peer });
     });
 
@@ -216,6 +313,10 @@ export function attachSignalingHandlers(
         return;
       }
 
+      roomLog.info('Host rejected pending peer', {
+        roomCode: res.room.code,
+        targetPeerId: parsed.data.peerId,
+      });
       io.to(parsed.data.peerId).emit('room:rejected', {
         message: 'The host declined your request to join this room.',
       });
@@ -243,8 +344,14 @@ export function attachSignalingHandlers(
           message: 'You were disconnected by the room host.',
         });
       }
+      void redisBackend?.cacheRoomSnapshot(res.room);
       io.to(res.room.code).emit('room:updated', { room: res.room });
       io.to(res.room.code).emit('room:peer-left', { peerId: res.kickedPeerId });
+      roomLog.info('Host disconnected peer', {
+        roomCode: res.room.code,
+        kickedPeerId: res.kickedPeerId,
+        peerCount: res.room.peers.length,
+      });
       safeAck(ack, { ok: true, room: res.room });
     });
 
@@ -274,7 +381,13 @@ export function attachSignalingHandlers(
         safeAck(ack, { ok: false, message: res.message });
         return;
       }
+      void redisBackend?.cacheRoomSnapshot(res.room);
       io.to(res.room.code).emit('room:updated', { room: res.room });
+      roomLog.info('Room settings updated', {
+        roomCode: res.room.code,
+        requireApproval: res.room.requireApproval,
+        discoverableOnNetwork: res.room.discoverableOnNetwork,
+      });
       safeAck(ack, { ok: true, room: res.room });
     });
 
@@ -284,6 +397,10 @@ export function attachSignalingHandlers(
         safeAck(ack, { ok: false, message: res.message });
         return;
       }
+      roomLog.info('Room ended by host', {
+        roomCode: res.code,
+        affectedPeers: res.affectedPeerIds.length,
+      });
       void redisBackend?.deleteRoomCache(res.code);
       for (const peerId of res.affectedPeerIds) {
         const s = io.sockets.sockets.get(peerId);
@@ -309,7 +426,10 @@ export function attachSignalingHandlers(
     socket.on('signal:offer', (rawPayload: unknown) => {
       const parsed = SignalOfferPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) return;
-      if (!roomManager.arePeersInSameRoom(socket.id, parsed.data.targetPeerId)) return;
+      if (!roomManager.arePeersInSameRoom(socket.id, parsed.data.targetPeerId)) {
+        socketLog.warn('Blocked cross-room signal:offer', { fromPeerId: socket.id });
+        return;
+      }
       io.to(parsed.data.targetPeerId).emit('signal:offer', {
         fromPeerId: socket.id,
         sdp: parsed.data.sdp,
@@ -319,7 +439,10 @@ export function attachSignalingHandlers(
     socket.on('signal:answer', (rawPayload: unknown) => {
       const parsed = SignalOfferPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) return;
-      if (!roomManager.arePeersInSameRoom(socket.id, parsed.data.targetPeerId)) return;
+      if (!roomManager.arePeersInSameRoom(socket.id, parsed.data.targetPeerId)) {
+        socketLog.warn('Blocked cross-room signal:answer', { fromPeerId: socket.id });
+        return;
+      }
       io.to(parsed.data.targetPeerId).emit('signal:answer', {
         fromPeerId: socket.id,
         sdp: parsed.data.sdp,
@@ -340,10 +463,12 @@ export function attachSignalingHandlers(
     socket.on('relay:ciphertext', (rawPayload: unknown, ack?: unknown) => {
       const parsed = RelayCiphertextPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        socketLog.warn('Invalid relay:ciphertext payload', { fromPeerId: socket.id });
         safeAck(ack, { ok: false });
         return;
       }
       if (!roomManager.arePeersInSameRoom(socket.id, parsed.data.targetPeerId)) {
+        socketLog.warn('Blocked unauthorized relay:ciphertext', { fromPeerId: socket.id });
         safeAck(ack, { ok: false });
         return;
       }
@@ -355,32 +480,8 @@ export function attachSignalingHandlers(
       safeAck(ack, { ok: true });
     });
 
-    const handleLeave = () => {
-      const left = roomManager.leavePeer(socket.id);
-      if (!left.roomCode) return;
-      socket.leave(left.roomCode);
-
-      if (left.roomEnded) {
-        void redisBackend?.deleteRoomCache(left.roomCode);
-        for (const pendingId of left.affectedPeerIds || []) {
-          io.to(pendingId).emit('room:ended', {
-            reason: 'empty',
-            message: 'The room has closed.',
-          });
-        }
-        return;
-      }
-
-      if (left.room) {
-        void redisBackend?.cacheRoomSnapshot(left.room);
-        io.to(left.roomCode).emit('room:updated', { room: left.room });
-        if (!left.wasPending) {
-          io.to(left.roomCode).emit('room:peer-left', { peerId: socket.id });
-        }
-      }
-    };
-
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
+      socketLog.info('Peer disconnected', { peerId: socket.id, reason });
       handleLeave();
     });
   });

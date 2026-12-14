@@ -46,8 +46,10 @@ function formatConnectedTime(timestamp: number): string {
 }
 
 export function ConnectedDevicesPanel({
+  compact = false,
   onOpenSecurityInfo,
 }: {
+  compact?: boolean;
   onOpenSecurityInfo?: () => void;
 }) {
   const {
@@ -69,16 +71,30 @@ export function ConnectedDevicesPanel({
   return (
     <section
       aria-label="Connected Devices"
-      className="rounded-2xl bg-white border border-[#324E90]/18 p-5 sm:p-6"
+      className={
+        compact
+          ? 'space-y-3'
+          : 'rounded-2xl bg-white border border-[#324E90]/14 p-5 sm:p-6'
+      }
     >
-      <div className="flex items-center justify-between gap-3 mb-4">
+      <div className={`flex items-center justify-between gap-3 ${compact ? '' : 'mb-4'}`}>
         <div>
-          <h2 className="font-display text-base font-semibold text-[#1B2D5B]">Connected Devices</h2>
-          <p className="text-xs text-[#4A628A] mt-0.5 tabular-nums">
-            {remotePeers.length === 0
-              ? 'Waiting for another device'
-              : `${remotePeers.length} ${remotePeers.length === 1 ? 'device' : 'devices'} ready to share`}
-          </p>
+          <h2
+            className={`font-display font-semibold ${
+              compact ? 'text-xs text-[#4A628A]' : 'text-base text-[#1B2D5B]'
+            }`}
+          >
+            {compact
+              ? `Devices${remotePeers.length > 0 ? ` (${remotePeers.length})` : ''}`
+              : 'Connected Devices'}
+          </h2>
+          {!compact && (
+            <p className="text-xs text-[#4A628A] mt-0.5 tabular-nums">
+              {remotePeers.length === 0
+                ? 'Waiting for another device'
+                : `${remotePeers.length} ${remotePeers.length === 1 ? 'device' : 'devices'} ready`}
+            </p>
+          )}
         </div>
         {onOpenSecurityInfo && (
           <button
@@ -86,7 +102,7 @@ export function ConnectedDevicesPanel({
             onClick={onOpenSecurityInfo}
             className="text-xs font-semibold text-[#324E90] hover:underline whitespace-nowrap shrink-0"
           >
-            Trusted devices
+            Trusted
           </button>
         )}
       </div>
@@ -98,49 +114,51 @@ export function ConnectedDevicesPanel({
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            className="mb-4 space-y-2.5"
+            className="space-y-2.5"
           >
             {pendingPeers.map((req) => (
               <div
                 key={req.id}
                 data-testid="pending-auth-card"
-                className="rounded-xl bg-[#CFD661]/30 border border-[#324E90]/30 p-3.5 space-y-3"
+                className="rounded-xl bg-[#CFD661]/30 border border-[#324E90]/25 p-3 space-y-2.5"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-[#324E90] text-[#CFD661] flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#324E90] text-[#CFD661] flex items-center justify-center shrink-0">
                     <DeviceIcon type={req.deviceType} className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[#1B2D5B] truncate">{req.deviceName}</p>
-                    <p className="text-xs text-[#324E90] font-medium">
-                      Connection authorization required · New {req.deviceType}
+                    <p className="text-sm font-semibold text-[#1B2D5B] truncate">
+                      {req.deviceName}
+                    </p>
+                    <p className="text-[11px] text-[#324E90] font-medium">
+                      Wants to connect
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void approvePendingPeer(req.id, true)}
                     aria-label={`Approve and trust ${req.deviceName}`}
-                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#263D73] whitespace-nowrap"
+                    className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#263D73] whitespace-nowrap"
                   >
                     <UserCheck className="w-3.5 h-3.5 text-[#CFD661]" />
-                    Approve &amp; Trust
+                    <span>Approve &amp; Trust</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void approvePendingPeer(req.id, false)}
                     aria-label={`Approve ${req.deviceName} once`}
-                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-[#324E90]/25 text-[#1B2D5B] text-xs font-semibold inline-flex items-center justify-center gap-1 hover:border-[#324E90] whitespace-nowrap"
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-white border border-[#324E90]/20 text-[#1B2D5B] text-xs font-semibold inline-flex items-center justify-center gap-1 hover:border-[#324E90] whitespace-nowrap"
                   >
                     <Check className="w-3.5 h-3.5 text-[#324E90]" />
-                    Once
+                    <span>Once</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void rejectPendingPeer(req.id)}
                     aria-label={`Decline ${req.deviceName}`}
-                    className="min-h-[40px] min-w-[40px] rounded-lg bg-white border border-[#324E90]/25 text-[#4A628A] hover:text-red-600 hover:border-red-300 flex items-center justify-center"
+                    className="min-h-[38px] min-w-[38px] rounded-lg bg-white border border-[#324E90]/20 text-[#4A628A] hover:text-red-600 hover:border-red-300 flex items-center justify-center"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -153,17 +171,19 @@ export function ConnectedDevicesPanel({
 
       {/* Connected Remote Devices List */}
       {remotePeers.length === 0 ? (
-        <div className="rounded-xl bg-[#FBFDD8]/65 border border-dashed border-[#324E90]/25 px-5 py-8 text-center">
-          <div className="w-10 h-10 rounded-xl bg-white border border-[#324E90]/20 flex items-center justify-center mx-auto mb-3">
-            <Users className="w-5 h-5 text-[#324E90]" />
+        compact ? (
+          <p className="text-xs text-[#4A628A]">No other devices connected yet.</p>
+        ) : (
+          <div className="py-6 text-center">
+            <Users className="w-5 h-5 text-[#53A2C7] mx-auto mb-2" />
+            <p className="text-sm font-medium text-[#1B2D5B]">No devices connected yet</p>
+            <p className="text-xs text-[#4A628A] mt-0.5">
+              Scan the QR code or share the room code to pair.
+            </p>
           </div>
-          <p className="text-sm font-semibold text-[#1B2D5B] mb-1">No other devices connected yet</p>
-          <p className="text-xs text-[#4A628A] max-w-xs mx-auto leading-relaxed">
-            Open SHAREX on your phone or second computer and scan the QR code or enter the room code above. Trusted devices connect automatically.
-          </p>
-        </div>
+        )
       ) : (
-        <ul className="divide-y divide-[#324E90]/12">
+        <ul className="divide-y divide-[#324E90]/10">
           {remotePeers.map((peer) => {
             const link = peerLinks[peer.id];
             const status = getReadableLinkLabel(link);

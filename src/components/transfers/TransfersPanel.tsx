@@ -160,16 +160,17 @@ export function TransfersPanel({
   ];
 
   return (
-    <section
-      aria-label="Transfers"
-      className="rounded-2xl bg-white border border-[#324E90]/18 p-5 sm:p-6"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <h2 className="font-display text-base font-semibold text-[#1B2D5B]">Transfers</h2>
-          <p className="text-xs text-[#4A628A] mt-0.5">
-            Real-time progress, decrypted previews, and session history
-          </p>
+    <section aria-label="Transfers" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h2 className="font-display text-sm sm:text-base font-semibold text-[#1B2D5B]">
+            Transfers
+          </h2>
+          {transfers.length > 0 && (
+            <span className="font-mono text-xs text-[#53A2C7] tabular-nums">
+              {transfers.length}
+            </span>
+          )}
         </div>
 
         {completedIncoming.length >= 2 && (
@@ -177,64 +178,63 @@ export function TransfersPanel({
             type="button"
             disabled={zipping}
             onClick={() => void handleDownloadAllZip()}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#CFD661]/45 border border-[#324E90]/25 text-xs font-semibold text-[#1B2D5B] hover:bg-[#CFD661]/70 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#CFD661]/45 border border-[#324E90]/20 text-xs font-semibold text-[#1B2D5B] hover:bg-[#CFD661]/70 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <FolderDown className="w-4 h-4 text-[#324E90]" />
-            <span>{zipping ? 'Packaging ZIP...' : `Download All (${completedIncoming.length})`}</span>
+            <span>{zipping ? 'Packaging...' : `Download All (${completedIncoming.length})`}</span>
           </button>
         )}
       </div>
 
-      {/* Interactive Segmented Filter Tabs */}
-      <div
-        role="tablist"
-        aria-label="Filter transfers"
-        className="flex items-center gap-1 p-1 rounded-xl bg-[#FBFDD8] border border-[#324E90]/18 overflow-x-auto mb-5"
-      >
-        {tabs.map((tab) => {
-          const active = filter === tab.id;
-          return (
-            <button
-              key={tab.id}
-              role="tab"
-              type="button"
-              aria-selected={active}
-              onClick={() => setFilter(tab.id)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                active
-                  ? 'bg-[#324E90] text-[#FBFDD8]'
-                  : 'text-[#4A628A] hover:text-[#1B2D5B]'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.count > 0 && (
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'text-[#CFD661]' : 'text-[#53A2C7]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {/* Show interactive filters only once transfers exist to avoid empty UI noise */}
+      {transfers.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Filter transfers"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-white border border-[#324E90]/14 overflow-x-auto max-w-full"
+        >
+          {tabs.map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => setFilter(tab.id)}
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[#324E90] text-[#FBFDD8]'
+                    : 'text-[#4A628A] hover:text-[#1B2D5B]'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-[#CFD661]' : 'text-[#53A2C7]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Transfer List or Empty State */}
+      {/* Transfer List or Quiet Empty State */}
       {filtered.length === 0 ? (
-        <div className="rounded-xl bg-[#FBFDD8]/65 border border-dashed border-[#324E90]/25 px-5 py-10 text-center">
-          <p className="text-sm font-semibold text-[#1B2D5B] mb-1">
-            {filter === 'all' ? 'No transfers yet' : `No ${filter} transfers`}
-          </p>
-          <p className="text-xs text-[#4A628A] max-w-xs mx-auto leading-relaxed">
+        <div className="py-8 text-center">
+          <p className="text-sm text-[#4A628A]">
             {filter === 'all'
-              ? 'Select files above, pull from a shared folder, or send from another device. Videos, images, audio, code, and PDFs preview right here.'
-              : 'Transfers matching this filter will appear here in real time.'}
+              ? 'No files sent or received yet.'
+              : `No ${filter} transfers.`}
           </p>
         </div>
       ) : (
-        <div className="space-y-3" aria-live="polite">
+        <div className="space-y-2.5" aria-live="polite">
           {filtered.map((tx) => {
             const pct =
               tx.fileSize === 0
@@ -253,7 +253,7 @@ export function TransfersPanel({
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.2 }}
                 data-testid="transfer-item"
-                className="rounded-xl bg-[#FBFDD8]/55 border border-[#324E90]/18 p-4"
+                className="rounded-2xl bg-white border border-[#324E90]/14 p-4"
               >
                 <div className="flex items-start gap-3.5">
                   {/* Live Thumbnail for Completed Images/Videos or Rich FileTypeBadge */}

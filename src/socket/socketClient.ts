@@ -1,5 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
+import { createClientLogger } from '../utils/logger';
 
+const log = createClientLogger('socket');
 let socketInstance: Socket | null = null;
 
 /**
@@ -23,14 +25,38 @@ export function getApiUrl(path: string): string {
 export function getSocket(): Socket {
   if (!socketInstance) {
     const targetOrigin = getServerBaseUrl() || window.location.origin;
+    log.info('Initializing signaling socket', { targetOrigin });
     socketInstance = io(targetOrigin, {
       path: '/socket.io',
       transports: ['polling', 'websocket'],
       autoConnect: true,
       reconnection: true,
-      reconnectionAttempts: 5,
+      reconnectionAttempts: 12,
       reconnectionDelay: 1000,
-      reconnectionDelayMax: 5000,
+      reconnectionDelayMax: 8000,
+    });
+
+    socketInstance.on('connect', () => {
+      log.info('Connected to signaling server', {
+        socketId: socketInstance?.id,
+        transport: socketInstance?.io.engine?.transport?.name,
+      });
+    });
+
+    socketInstance.on('disconnect', (reason) => {
+      log.info('Disconnected from signaling server', { reason });
+    });
+
+    socketInstance.on('connect_error', (err) => {
+      log.warn('Signaling connection error', { message: err.message });
+    });
+
+    socketInstance.io.on('reconnect_attempt', (attempt) => {
+      log.info('Attempting signaling reconnect', { attempt });
+    });
+
+    socketInstance.io.on('reconnect_failed', () => {
+      log.warn('Signaling reconnect attempts exhausted');
     });
   }
   return socketInstance;
@@ -56,6 +82,7 @@ export function emitWithAck<T = Record<string, unknown>>(
       if (desc === 404 || /404/i.test(err.message || '')) {
         settled = true;
         cleanup();
+        log.warn('Signaling endpoint returned 404', { event });
         reject(
           new Error(
             'Signaling server not found (404). Deploy the SHAREX Node.js server (e.g. Render, Railway, or Cloud Run) and set VITE_SIGNALING_URL.'
@@ -68,6 +95,7 @@ export function emitWithAck<T = Record<string, unknown>>(
       if (settled) return;
       settled = true;
       cleanup();
+      log.warn('Socket request timed out', { event, connected: socket.connected, timeoutMs });
       reject(
         new Error(
           socket.connected

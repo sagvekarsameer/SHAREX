@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { createSharexServer, matchesAllowedOrigin } from './app';
 import { initRedisBackend } from './services/redisStore';
+import { formatServerLogLine, sanitizeLogMeta, sanitizeLogString } from './utils/logger';
 
 const SAMPLE_HOST_KEY = {
   kty: 'EC' as const,
@@ -86,6 +87,35 @@ describe('Backend CORS Allowlist & Security Unit Checks', () => {
     );
     assert.equal(matchesAllowedOrigin('http://sharex.vercel.app', 'https://*.vercel.app'), false);
     assert.equal(matchesAllowedOrigin('https://anything.com', ''), false);
+  });
+
+  test('server logger redacts Redis URLs, credentials, tokens, and ciphertext safely', () => {
+    const redactedRedis = sanitizeLogString(
+      'connect failed rediss://default:superSecretPass@redis-123.upstash.io:6379'
+    );
+    assert.ok(!redactedRedis.includes('superSecretPass'));
+    assert.ok(!redactedRedis.includes('upstash.io'));
+    assert.ok(redactedRedis.includes('redis://[REDACTED]'));
+
+    const redactedInline = sanitizeLogString('Bearer eyJhbGciOiJIUzI1NiJ9 password=topsecret joinToken=abc999');
+    assert.ok(!redactedInline.includes('eyJhbGci'));
+    assert.ok(!redactedInline.includes('topsecret'));
+    assert.ok(!redactedInline.includes('abc999'));
+
+    const meta = sanitizeLogMeta({
+      roomCode: 'ABC123',
+      turnCredential: 'secret-turn-pw',
+      ciphertext: 'raw-encrypted-bytes',
+      redisUrl: 'redis://user:pw@host:6379',
+    });
+    assert.equal(meta?.roomCode, 'ABC123');
+    assert.equal(meta?.turnCredential, '[REDACTED]');
+    assert.equal(meta?.ciphertext, '[REDACTED]');
+    assert.equal(meta?.redisUrl, '[REDACTED]');
+
+    const line = formatServerLogLine('info', 'room', 'Room created', { roomCode: 'K7P9MX' });
+    assert.ok(line.includes('[INFO] [SHAREX:room] Room created'));
+    assert.ok(line.includes('K7P9MX'));
   });
 });
 
@@ -345,5 +375,67 @@ describe('Backend Full Production Integration (REST API + Socket.IO + Auth + Rel
       }
     }
     assert.equal(got429, true, 'Expected HTTP 429 after exceeding rate limit window');
+  });
+
+  test('Express error middleware returns clean JSON 400 on malformed JSON payloads', async () => {
+    const res = await fetch(`${baseUrl}/api/health`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"broken": ',
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { ok: boolean; code: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'INVALID_JSON');
+  });
+
+  test('Switching rooms via room:create cleanly notifies remaining peers in previous room', async () => {
+    const peerA = await connectSocket(baseUrl);
+    const peerB = await connectSocket(baseUrl);
+    try {
+      const room1 = await emitAck<{ ok: boolean; room?: { code: string } }>(peerA, 'room:create', {
+        deviceId: 'dev_switch_a',
+        deviceName: 'Laptop A',
+        deviceType: 'desktop',
+        publicKeyJwk: SAMPLE_HOST_KEY,
+        publicKeyFingerprint: 'a1b2c3d4e5f6071899aabbccddeeff00',
+        requireApproval: false,
+        discoverableOnNetwork: false,
+        trustedDeviceIds: [],
+      });
+      assert.equal(room1.ok, true);
+
+      const joinB = await emitAck<{ ok: boolean; status?: string }>(peerB, 'room:join', {
+        roomCode: room1.room!.code,
+        deviceId: 'dev_switch_b',
+        deviceName: 'Phone B',
+        deviceType: 'mobile',
+        publicKeyJwk: SAMPLE_PEER_KEY,
+        publicKeyFingerprint: '11223344556677889900aabbccddeeff',
+      });
+      assert.equal(joinB.ok, true);
+      assert.equal(joinB.status, 'joined');
+
+      // Peer A switches to a brand-new room -> Peer B must receive room:peer-left
+      const peerLeftPromise = waitForEvent<{ peerId: string }>(peerB, 'room:peer-left');
+      const room2 = await emitAck<{ ok: boolean; room?: { code: string } }>(peerA, 'room:create', {
+        deviceId: 'dev_switch_a',
+        deviceName: 'Laptop A',
+        deviceType: 'desktop',
+        publicKeyJwk: SAMPLE_HOST_KEY,
+        publicKeyFingerprint: 'a1b2c3d4e5f6071899aabbccddeeff00',
+        requireApproval: false,
+        discoverableOnNetwork: false,
+        trustedDeviceIds: [],
+      });
+      assert.equal(room2.ok, true);
+      assert.notEqual(room2.room!.code, room1.room!.code);
+
+      const leftEvt = await peerLeftPromise;
+      assert.equal(leftEvt.peerId, peerA.id);
+    } finally {
+      peerA.disconnect();
+      peerB.disconnect();
+    }
   });
 });

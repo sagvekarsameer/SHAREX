@@ -3,7 +3,10 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import { SharexLogo } from '../components/common/SharexLogo';
 import { useSharex } from '../contexts/SharexContext';
+import { createClientLogger } from '../utils/logger';
 import { formatRoomCode, isValidRoomCode } from '../utils/protocol';
+
+const log = createClientLogger('join');
 
 export function JoinPage() {
   const { code: routeCode } = useParams<{ code?: string }>();
@@ -13,25 +16,44 @@ export function JoinPage() {
 
   const [codeInput, setCodeInput] = useState(routeCode ? formatRoomCode(routeCode) : '');
   const [joining, setJoining] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    routeCode && !isValidRoomCode(routeCode)
+      ? 'This join link has an invalid room code. Enter a 6-character code below.'
+      : null
+  );
 
   useEffect(() => {
     if (!routeCode || !isValidRoomCode(routeCode)) return;
+    let cancelled = false;
     const token = searchParams.get('t') || undefined;
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const fp = hashParams.get('fp') || undefined;
 
+    log.info('Auto-joining room from invite link', {
+      roomCode: formatRoomCode(routeCode),
+      hasToken: Boolean(token),
+      hasFingerprint: Boolean(fp),
+    });
+
     setJoining(true);
     void joinRoom({ roomCode: routeCode, joinToken: token, expectedHostFingerprint: fp })
       .then((res) => {
+        if (cancelled) return;
         navigate(`/room/${res.status === 'joined' ? res.room.code : res.roomCode}`, {
           replace: true,
         });
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to join room.');
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Unable to join room.';
+        log.warn('Auto-join failed', { message: msg });
+        setError(msg);
         setJoining(false);
       });
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeCode]);
 
@@ -49,7 +71,9 @@ export function JoinPage() {
         replace: true,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not join room.');
+      const msg = err instanceof Error ? err.message : 'Could not join room.';
+      log.warn('Manual room join failed', { message: msg });
+      setError(msg);
       setJoining(false);
     }
   };

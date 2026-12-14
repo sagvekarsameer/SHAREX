@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SHAREX Maskable App Icon">
+  <defs>
+    <linearGradient id="sharexMaskBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#324E90" />
+      <stop offset="100%" stop-color="#1B2D5B" />
+    </linearGradient>
+    <linearGradient id="sharexMaskAccent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#CFD661" />
+      <stop offset="100%" stop-color="#E7EC8D" />
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed solid/gradient canvas for Android adaptive maskable icon (15% safe-zone padding around glyph) -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#sharexMaskBg)" />
+  <circle cx="256" cy="256" r="196" fill="#53A2C7" fill-opacity="0.14" />
+
+  <!-- Centered glyph safely inside central 70% circle (well within 80% safe zone) -->
+  <g transform="translate(256 256) scale(0.72) translate(-256 -256)">
+    <path
+      d="M132 192 H344 M284 132 L352 192 L284 252"
+      fill="none"
+      stroke="url(#sharexMaskAccent)"
+      stroke-width="38"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M380 320 H168 M228 260 L160 320 L228 380"
+      fill="none"
+      stroke="#53A2C7"
+      stroke-width="38"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="256" cy="256" r="26" fill="#FBFDD8" />
+    <circle cx="256" cy="256" r="11" fill="#324E90" />
+  </g>
+</svg>

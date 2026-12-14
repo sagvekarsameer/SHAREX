@@ -3,6 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Camera, Keyboard, Laptop, Smartphone, Tablet, Wifi, X } from 'lucide-react';
 import { formatRoomCode, isValidRoomCode, parseShareUrl } from '../../utils/protocol';
 import { useSharex } from '../../contexts/SharexContext';
+import { createClientLogger } from '../../utils/logger';
+
+const qrLog = createClientLogger('qr');
 
 interface QrScannerModalProps {
   open: boolean;
@@ -30,7 +33,50 @@ export function QrScannerModal({
   const [cameraActive, setCameraActive] = useState(false);
 
   const scannerContainerId = useId().replace(/:/g, '');
-  const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
+  const scannerRef = useRef<{
+    stop: () => Promise<void>;
+    clear: () => void;
+    getState?: () => number;
+    isScanning?: boolean;
+  } | null>(null);
+
+  const safeStopAndClear = (
+    scanner: {
+      stop: () => Promise<void>;
+      clear: () => void;
+      getState?: () => number;
+      isScanning?: boolean;
+    } | null
+  ) => {
+    if (!scanner) return;
+    const clearSafely = () => {
+      try {
+        scanner.clear();
+      } catch {
+        // Ignore DOM cleanup errors if element already unmounted
+      }
+    };
+
+    try {
+      // Html5QrcodeScannerState: NOT_STARTED=1, SCANNING=2, PAUSED=3
+      const state = typeof scanner.getState === 'function' ? scanner.getState() : undefined;
+      const canStop =
+        typeof state === 'number'
+          ? state === 2 || state === 3
+          : Boolean(scanner.isScanning);
+
+      if (canStop) {
+        qrLog.info('Stopping active QR camera scanner');
+        Promise.resolve(scanner.stop())
+          .catch(() => {})
+          .finally(clearSafely);
+      } else {
+        clearSafely();
+      }
+    } catch {
+      clearSafely();
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -49,9 +95,11 @@ export function QrScannerModal({
     }
 
     let cancelled = false;
+    let handledDecode = false;
 
     async function startScanner() {
       setCameraError(null);
+      qrLog.info('Starting QR camera scanner');
       try {
         const { Html5Qrcode } = await import('html5-qrcode');
         if (cancelled) return;
@@ -65,21 +113,38 @@ export function QrScannerModal({
           { facingMode: 'environment' },
           { fps: 10, qrbox: { width: 220, height: 220 } },
           (decodedText) => {
+            if (handledDecode) return;
             const parsed = parseShareUrl(decodedText);
             if (parsed.roomCode) {
-              void scanner.stop().catch(() => {});
+              handledDecode = true;
+              qrLog.info('Decoded SHAREX QR room code', { roomCode: parsed.roomCode });
+              scannerRef.current = null;
+              safeStopAndClear(scanner);
               setCameraActive(false);
               void handleJoin(parsed.roomCode, parsed.joinToken, parsed.hostFingerprint);
             }
           },
           () => {}
         );
-        if (!cancelled) setCameraActive(true);
+
+        if (cancelled) {
+          scannerRef.current = null;
+          safeStopAndClear(scanner);
+          return;
+        }
+        qrLog.info('QR camera stream active');
+        setCameraActive(true);
       } catch (err) {
+        scannerRef.current = null;
         if (!cancelled) {
+          const isPermissionError =
+            err instanceof Error && /permission|denied|notallowed/i.test(err.message);
+          qrLog.info('QR camera unavailable; offering manual code fallback', {
+            permissionDenied: isPermissionError,
+          });
           setCameraActive(false);
           setCameraError(
-            err instanceof Error && /permission|denied|notallowed/i.test(err.message)
+            isPermissionError
               ? 'Camera permission was denied. Enter the 6-character room code manually instead.'
               : 'Camera is unavailable on this device. Enter the room code or paste a share link below.'
           );
@@ -94,18 +159,7 @@ export function QrScannerModal({
       const s = scannerRef.current;
       scannerRef.current = null;
       setCameraActive(false);
-      if (s) {
-        void s
-          .stop()
-          .catch(() => {})
-          .finally(() => {
-            try {
-              s.clear();
-            } catch {
-              // Ignore
-            }
-          });
-      }
+      safeStopAndClear(s);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, scannerContainerId]);
