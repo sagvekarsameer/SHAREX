@@ -57,6 +57,8 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     return (
       normalized.startsWith('http://localhost:') ||
       normalized.startsWith('http://127.0.0.1:') ||
+      normalized === 'https://www.sharex.in' ||
+      normalized === 'https://sharex.in' ||
       (Boolean(appUrl) && matchesAllowedOrigin(normalized, appUrl)) ||
       extraCorsOrigins.some((pattern) => matchesAllowedOrigin(normalized, pattern)) ||
       /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized)

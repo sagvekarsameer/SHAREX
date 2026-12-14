@@ -27,10 +27,15 @@
 1. **Zero Secret Persistence in Browser Storage:**
    - NEVER store Google OAuth `accessToken`, Firebase ID tokens, or Secret Chamber bearer tokens in `localStorage` or `sessionStorage`. Keep them strictly in JavaScript memory.
    - NEVER hardcode API keys, passcodes, or TURN secrets in source code. Use environment variables with `.env.example` placeholders.
-2. **Hidden Secret Chamber Stealth:**
-   - The Secret Chamber (`/vault/:section`) MUST remain completely invisible from the regular SHAREX UI (no visible links, buttons, or mentions in `LandingPage`, `RoomDashboardPage`, `SettingsDrawer`, or `AccountHeaderControl`).
-   - Entry triggers are strictly secret: **5 rapid taps on the SHAREX logo (within 2.5s)**, **`Ctrl+Shift+V` / `Cmd+Shift+V`**, typing `vault` / `chamber` in the Command Console, or visiting `/vault` directly.
-   - Access requires BOTH server-verified scrypt passcode (`/api/vault/*` with brute-force lockout) AND verified Google Sign-In (`sagvekarsameer2025@gmail.com` or admin-allowlisted email in `/vaultAllowlist`).
+2. **Hidden Owner-Only CMS & Secret Chamber Stealth (Zero Regular-User Exposure):**
+   - BOTH the Admin Device CMS (`/sx-portal-94x`) AND the Secret Chamber (`/sx-chm-94x`) AND all Google/Local sync controls MUST remain completely invisible from regular user UI (`LandingPage`, `RoomDashboardPage`, `SettingsDrawer`, `AccountHeaderControl`, `PWAInstallButton`, `CommandConsolePanel`).
+   - Old predictable paths (`/cms`, `/cms/*`, `/vault`, `/vault/*`, `/connect`) MUST redirect silently to `/` so probes reveal nothing.
+   - Old triggers (5 logo taps, `Ctrl+Shift+V`, `vault`/`cms` console commands) are RETIRED.
+   - **New Secret Entry Passages (Owner-only):**
+     1. Press & hold the unobtrusive live clock (`HH:MM` via `<SilentClockTrigger />` in footer / account menu) for **1.2 seconds** OR click it **3 times rapidly** (redirects mirror domains to `https://www.sharex.in`; non-admin signed-in users NEVER enter CMS).
+     2. Keyboard shortcut **`Alt + Shift + 9`**.
+     3. Direct owner-only URLs: `https://www.sharex.in/sx-portal-94x` (Admin CMS) and `https://www.sharex.in/sx-chm-94x` (Secret Chamber).
+   - Access requires BOTH server-verified scrypt passcode (`/api/vault/*` with brute-force lockout) AND verified owner Google Sign-In (`sagvekarsameer2025@gmail.com` / `sagvekarsameer03@gmail.com`, or allowlisted email for Secret Chamber).
 3. **No Fake Cloud Data:**
    - NEVER render mock or fabricated Google Drive/Photos files when signed out or on API failure. Show clean sign-in / error states only.
 4. **Hardened Firestore Security Rules (Eight Pillars):**
@@ -38,9 +43,9 @@
    - Always keep the default-deny catch-all `match /{document=**} { allow read, write: if false; }`.
    - Always require verified email (`request.auth.token.email_verified == true`), strict key validation (`hasAll` + `hasOnly`), path variable ID checks (`isValidId`), immutable `createdAt`/`ownerUid`, and strict PII isolation (`users/{uid}` readable/writable ONLY by `request.auth.uid == uid`).
    - Always lint with `npx eslint firestore.rules` and deploy live via `DeployRules` after any change.
-5. **CORS Policy (Vercel ↔ Render):**
-   - Never use wildcard `*` with credentials. Keep origin matching allowlist-based (`CORS_ORIGINS`, `APP_URL`, `localhost`, `*.run.app`).
-   - Always allow `Content-Type, Authorization, Cache-Control, Pragma` in `Access-Control-Allow-Headers` and avoid unnecessary custom request headers on simple `GET` requests (e.g., use query cache-busting instead of `Cache-Control` request headers on `/api/ice-config`).
+5. **CORS Policy (`www.sharex.in` + Vercel ↔ Render):**
+   - Never use wildcard `*` with credentials. Built-in allowlist includes `https://www.sharex.in`, `https://sharex.in`, `CORS_ORIGINS`, `APP_URL`, `localhost`, and `*.run.app`.
+   - Always allow `Content-Type, Authorization, Cache-Control, Pragma` in `Access-Control-Allow-Headers` and avoid unnecessary custom request headers on simple `GET` requests.
 
 ---
 
@@ -48,11 +53,10 @@
 
 - All workspace views MUST use real URL routes so browser Back/Forward stays cleanly inside SHAREX and never accidentally kicks the user out of the app:
   - `/` — Landing / Standalone PWA Launcher
-  - `/connect` — Google Drive & Photos Permissions & Sync Setup
   - `/join` and `/join/:code` — Join Room
   - `/room/:code/:tab` — Room Dashboard (`transfers` | `files` | `console`)
-  - `/vault/:section` — Hidden Secret Chamber (`drive` | `photos` | `videos`)
-  - `/cms/:section` and `/cms/devices/:deviceId` — Admin Device CMS (`devices` | `media` | `access`)
+  - `/sx-chm-94x/:section` — Hidden Secret Chamber (`drive` | `photos` | `videos`) — unlinked in public UI
+  - `/sx-portal-94x/:section` and `/sx-portal-94x/devices/:deviceId` — Hidden Owner Admin CMS (`devices` | `media` | `access`) — unlinked in public UI
 - Always render `<AppBackForwardControls />` in sub-page headers so in-app Back/Forward never exits the app.
 
 ---
@@ -65,8 +69,16 @@
   - When signed in with Google, `/users/{uid}` in Firestore automatically merges and syncs preferences, trusted devices (capped at 50), and metadata-only recent transfer history (capped at 30, never blobs/secrets) with `localStorage`.
   - Keep `deviceName` per-device (do not overwrite a phone's name with a laptop's name during cloud sync); sync behavioral preferences across devices.
   - Debounce Firestore writes (`>= 1000ms`), skip no-op writes via sync signature comparison, and clean up `onSnapshot` listeners on unmount/sign-out for free-tier quota efficiency.
+- **Silent Always-On Auto-Sync + Direct No-Cloud All-File-Type Support (`ContinuousSyncContext` & `src/utils/continuousSync.ts`):**
+  - Runs automatically and silently in the background (no "Google + Local Sync", "Sync Now", "Drive Sync", or "Admin Device CMS" banners/buttons shown to regular users).
+  - **Direct No-Cloud Support (All File Types):** Whenever new images, videos, audio, PDFs, Office docs, spreadsheets, code, ZIP archives, or ANY other file type are shared locally or transferred P2P, immediately index them in `localStorage` (`sharex:local-catalog-index:v1`) and cache blobs directly in IndexedDB (`local-direct:${itemId}`) so everything works directly even with ZERO cloud / offline.
+  - When signed in & online, also silently syncs Google Drive (all file types), Google Photos, Google Videos, Local Folder, and direct transferred files to Firestore Device CMS (`/devices/{deviceId}` + `/devices/{deviceId}/catalog`) on a quota-safe 2-minute interval (20s cooldown).
+  - **Immutable `createdAt` Firestore Rule Invariant:** Repeat catalog writes (`syncUnifiedDeviceCatalog`) and allowlist writes (`addVaultAllowlistEntry`) MUST diff against existing Firestore docs and use `update`/`updateDoc` (updating only mutable fields, NEVER overwriting `createdAt`) while skipping unchanged items and pruning stale `local_folder` entries.
+- **Purchased Custom Domain (`www.sharex.in`):**
+  - Primary production domain is `https://www.sharex.in` (and `https://sharex.in`).
+  - Firebase Console (`gen-lang-client-0649928994`) → Authentication → Settings → Authorized domains MUST include `www.sharex.in` and `sharex.in`. Whenever `auth/unauthorized-domain` fires, render `<UnauthorizedDomainNotice />` with 1-click hostname copy and direct Firebase Auth settings link.
 - **Multi-Tier Media Caching:**
-  - Google Drive & Photos listings and blobs use L1 in-memory LRU + L2 IndexedDB (`sharex-media-cache-v1`, 140 MB budget, TTL eviction, automatic `URL.revokeObjectURL`).
+  - Google Drive/Photos blobs and direct local files use L1 in-memory LRU + L2 IndexedDB (`sharex-media-cache-v1`, 140 MB budget, TTL eviction, automatic `URL.revokeObjectURL`).
 
 ---
 

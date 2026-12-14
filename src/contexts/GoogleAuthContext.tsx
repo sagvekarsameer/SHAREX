@@ -42,6 +42,8 @@ export interface GoogleAuthContextValue {
   accessToken: string | null;
   isLoggingIn: boolean;
   authNotice: string | null;
+  authErrorCode: string | null;
+  unauthorizedHostname: string | null;
   isAdmin: boolean;
   isVaultEmailAllowed: boolean;
   cmsSyncConsent: boolean;
@@ -53,6 +55,7 @@ export interface GoogleAuthContextValue {
   signOut: () => Promise<void>;
   markTokenExpired: (message?: string) => void;
   setCmsSyncConsent: (enabled: boolean) => Promise<void>;
+  syncDevicePresence: (opts?: { deviceName?: string; status?: 'online' | 'offline' }) => Promise<void>;
   refreshVaultStatus: () => Promise<VaultStatusResponse | null>;
   claimVaultPasscode: (passcode: string) => Promise<VaultAuthActionResponse>;
   unlockVault: (passcode: string) => Promise<VaultAuthActionResponse>;
@@ -67,6 +70,8 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
   const [accessToken, setAccessToken] = useState<string | null>(() => getAccessToken());
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const [unauthorizedHostname, setUnauthorizedHostname] = useState<string | null>(null);
   const [isVaultEmailAllowed, setIsVaultEmailAllowed] = useState(false);
   const [cmsSyncConsent, setCmsSyncConsentState] = useState<boolean>(() => readStoredConsent());
 
@@ -77,19 +82,26 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
   const isAdmin = useMemo(() => isAdminEmail(user?.email), [user?.email]);
 
   const syncCurrentDeviceRecord = useCallback(
-    async (signedInUser: User, hasDriveToken: boolean, consent: boolean) => {
+    async (
+      signedInUser: User,
+      hasDriveToken: boolean,
+      consent: boolean,
+      overrides?: { deviceName?: string; status?: 'online' | 'offline' }
+    ) => {
       if (!signedInUser.email) return;
       try {
         const deviceId = getOrCreatePersistentDeviceId();
-        let savedDeviceName = 'SHAREX Device';
-        try {
-          const raw = localStorage.getItem('sharex.settings.v1');
-          if (raw) {
-            const parsed = JSON.parse(raw) as { deviceName?: string };
-            if (parsed.deviceName) savedDeviceName = parsed.deviceName;
+        let savedDeviceName = overrides?.deviceName || 'SHAREX Device';
+        if (!overrides?.deviceName) {
+          try {
+            const raw = localStorage.getItem('sharex.settings.v1');
+            if (raw) {
+              const parsed = JSON.parse(raw) as { deviceName?: string };
+              if (parsed.deviceName) savedDeviceName = parsed.deviceName;
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
         const isStandalone =
           typeof window !== 'undefined' &&
@@ -106,7 +118,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
           googlePhotosConnected: hasDriveToken,
           cmsSyncConsent: consent,
           isInstalledPwa: isStandalone,
-          status: 'online',
+          status: overrides?.status || 'online',
         });
       } catch {
         // Non-fatal background sync error (structured Firestore error already logged)
@@ -121,6 +133,9 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
         setUser(signedInUser);
         setAccessToken(token);
         setIsCheckingAuth(false);
+        void syncCurrentDeviceRecord(signedInUser, Boolean(token), readStoredConsent(), {
+          status: 'online',
+        });
       },
       () => {
         setUser(null);
@@ -130,7 +145,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       }
     );
     return unsubscribe;
-  }, []);
+  }, [syncCurrentDeviceRecord]);
 
   useEffect(() => {
     let active = true;
@@ -150,6 +165,8 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
     async (opts?: { enableCmsConsent?: boolean }) => {
       setIsLoggingIn(true);
       setAuthNotice(null);
+      setAuthErrorCode(null);
+      setUnauthorizedHostname(null);
       try {
         const result = await googleSignIn();
         setUser(result.user);
@@ -163,13 +180,17 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
             // ignore
           }
         }
-        void syncCurrentDeviceRecord(result.user, true, nextConsent);
+        void syncCurrentDeviceRecord(result.user, true, nextConsent, { status: 'online' });
         return result;
       } catch (err) {
+        const errCode = (err as { code?: string })?.code || null;
+        const host = (err as { hostname?: string })?.hostname || null;
         const message =
           err instanceof Error
             ? err.message
             : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.';
+        setAuthErrorCode(errCode);
+        setUnauthorizedHostname(host);
         setAuthNotice(message);
         return null;
       } finally {
@@ -180,6 +201,9 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
   );
 
   const signOut = useCallback(async () => {
+    if (user) {
+      await syncCurrentDeviceRecord(user, false, cmsSyncConsent, { status: 'offline' }).catch(() => {});
+    }
     await googleSignOut();
     clearVaultToken();
     setUser(null);
@@ -187,7 +211,9 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
     setVaultUnlocked(false);
     setIsVaultEmailAllowed(false);
     setAuthNotice(null);
-  }, []);
+    setAuthErrorCode(null);
+    setUnauthorizedHostname(null);
+  }, [user, cmsSyncConsent, syncCurrentDeviceRecord]);
 
   const markTokenExpired = useCallback((message?: string) => {
     clearAccessToken();
@@ -206,10 +232,18 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
         // ignore
       }
       if (user) {
-        await syncCurrentDeviceRecord(user, Boolean(accessToken), enabled);
+        await syncCurrentDeviceRecord(user, Boolean(accessToken), enabled, { status: 'online' });
       }
     },
     [user, accessToken, syncCurrentDeviceRecord]
+  );
+
+  const syncDevicePresence = useCallback(
+    async (opts?: { deviceName?: string; status?: 'online' | 'offline' }) => {
+      if (!user) return;
+      await syncCurrentDeviceRecord(user, Boolean(accessToken), cmsSyncConsent, opts);
+    },
+    [user, accessToken, cmsSyncConsent, syncCurrentDeviceRecord]
   );
 
   const refreshVaultStatus = useCallback(async () => {
@@ -257,6 +291,8 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       accessToken,
       isLoggingIn,
       authNotice,
+      authErrorCode,
+      unauthorizedHostname,
       isAdmin,
       isVaultEmailAllowed,
       cmsSyncConsent,
@@ -268,6 +304,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       signOut,
       markTokenExpired,
       setCmsSyncConsent,
+      syncDevicePresence,
       refreshVaultStatus,
       claimVaultPasscode,
       unlockVault,
@@ -279,6 +316,8 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       accessToken,
       isLoggingIn,
       authNotice,
+      authErrorCode,
+      unauthorizedHostname,
       isAdmin,
       isVaultEmailAllowed,
       cmsSyncConsent,
@@ -289,6 +328,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       signOut,
       markTokenExpired,
       setCmsSyncConsent,
+      syncDevicePresence,
       refreshVaultStatus,
       claimVaultPasscode,
       unlockVault,

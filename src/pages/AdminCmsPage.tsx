@@ -27,19 +27,21 @@ import {
 import { toast } from 'sonner';
 import { SharexLogo } from '../components/common/SharexLogo';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
+import { UnauthorizedDomainNotice } from '../components/auth/UnauthorizedDomainNotice';
 import { VaultLockGate } from '../components/vault/VaultLockGate';
 import { DriveMediaLightbox } from '../components/vault/DriveMediaLightbox';
 import { FileTypeBadge } from '../components/common/FileTypeIcon';
 import { AppBackForwardControls } from '../contexts/AppNavigationContext';
 import { useGoogleAuth } from '../contexts/GoogleAuthContext';
 import { useSharex } from '../contexts/SharexContext';
+import { useContinuousSync } from '../contexts/ContinuousSyncContext';
 import {
   addVaultAllowlistEntry,
-  listDeviceCatalog,
   listVaultAllowlist,
   removeCmsDevice,
   removeVaultAllowlistEntry,
   subscribeCmsDevices,
+  subscribeDeviceCatalog,
   type CmsCatalogItem,
   type CmsDeviceRecord,
   type VaultAllowlistRecord,
@@ -53,7 +55,15 @@ import {
 import { rotateVaultPasscode } from '../services/vaultApiClient';
 import { mediaCache, type CacheStats } from '../utils/mediaCache';
 import { formatBytes } from '../utils/protocol';
-import { parseCmsSection, type CmsSectionId } from '../utils/routeHistory';
+import {
+  HIDDEN_CMS_BASE,
+  HIDDEN_VAULT_BASE,
+  PRIMARY_APP_DOMAIN,
+  getHiddenCmsRoute,
+  getHiddenVaultRoute,
+  parseCmsSection,
+  type CmsSectionId,
+} from '../utils/routeHistory';
 
 function AdminCmsInner() {
   const { section, deviceId: routeDeviceId } = useParams<{ section?: string; deviceId?: string }>();
@@ -66,6 +76,8 @@ function AdminCmsInner() {
     accessToken,
     isLoggingIn,
     authNotice,
+    authErrorCode,
+    unauthorizedHostname,
     isAdmin,
     primaryAdminEmail,
     vaultStatus,
@@ -76,13 +88,15 @@ function AdminCmsInner() {
   } = useGoogleAuth();
 
   const { room, selfPeerId, remoteSharedFs, localSharedFs, openDirectMedia, sendFiles } = useSharex();
+  const { isSyncing: isContinuousSyncing, snapshot: localDirectSnapshot, runSyncCycle, getLocalDirectBlob } = useContinuousSync();
 
   const [devices, setDevices] = useState<CmsDeviceRecord[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
   const [selectedDeviceCatalog, setSelectedDeviceCatalog] = useState<CmsCatalogItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [catalogSourceFilter, setCatalogSourceFilter] = useState<'all' | 'google_photos' | 'google_drive' | 'local_folder'>('all');
 
-  const [mediaFilter, setMediaFilter] = useState<'all' | 'photos' | 'videos' | 'drive'>('all');
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'photos' | 'videos' | 'drive' | 'local'>('all');
   const [mediaSearch, setMediaSearch] = useState('');
   const [driveItems, setDriveItems] = useState<DriveFileItem[]>([]);
   const [loadingDrive, setLoadingDrive] = useState(false);
@@ -124,33 +138,33 @@ function AdminCmsInner() {
     return unsub;
   }, [user, isAdmin]);
 
-  // Load selected device catalog when viewing /cms/devices/:deviceId
+  // Live Firestore subscription for selected device catalog (/cms/devices/:deviceId)
   useEffect(() => {
     if (!user || !isAdmin || !routeDeviceId) {
       setSelectedDeviceCatalog([]);
+      setLoadingCatalog(false);
       return;
     }
-    let active = true;
     setLoadingCatalog(true);
-    void listDeviceCatalog(user, routeDeviceId)
-      .then((items) => {
-        if (active) setSelectedDeviceCatalog(items);
-      })
-      .catch(() => {
-        if (active) setSelectedDeviceCatalog([]);
-      })
-      .finally(() => {
-        if (active) setLoadingCatalog(false);
-      });
-    return () => {
-      active = false;
-    };
+    const unsub = subscribeDeviceCatalog(
+      user,
+      routeDeviceId,
+      (items) => {
+        setSelectedDeviceCatalog(items);
+        setLoadingCatalog(false);
+      },
+      () => {
+        setSelectedDeviceCatalog([]);
+        setLoadingCatalog(false);
+      }
+    );
+    return unsub;
   }, [user, isAdmin, routeDeviceId]);
 
   // Load unified Drive + Photos media feed for Admin CMS
   const loadUnifiedMedia = useCallback(
     async (bypassCache = false) => {
-      if (!accessToken || !user || !isAdmin) return;
+      if (mediaFilter === 'local' || !accessToken || !user || !isAdmin) return;
       setLoadingDrive(true);
       try {
         const mode =
@@ -298,7 +312,7 @@ function AdminCmsInner() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => navigate('/vault/drive')}
+              onClick={() => navigate(getHiddenVaultRoute('drive'))}
               className="min-h-[36px] px-3 rounded-lg bg-[#FAFDF2] border border-[#324E90]/18 text-xs font-semibold text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5 text-[#53A2C7]" />
@@ -338,11 +352,11 @@ function AdminCmsInner() {
                 ) to manage all connected devices, view Google Drive &amp; Photos media, and download files in one place.
               </p>
             </div>
-            {authNotice && (
-              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                {authNotice}
-              </p>
-            )}
+            <UnauthorizedDomainNotice
+              authErrorCode={authErrorCode}
+              authNotice={authNotice}
+              hostname={unauthorizedHostname}
+            />
             <div className="flex justify-center">
               <GoogleSignInButton
                 onClick={() => void signIn({ enableCmsConsent: true })}
@@ -389,13 +403,27 @@ function AdminCmsInner() {
                 </div>
               </div>
 
-              {!accessToken && (
-                <GoogleSignInButton
-                  onClick={() => void signIn({ enableCmsConsent: true })}
-                  loading={isLoggingIn}
-                  label="Connect Drive Token"
-                />
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {accessToken ? (
+                  <button
+                    type="button"
+                    disabled={isContinuousSyncing}
+                    onClick={() => void runSyncCycle({ force: true, silent: false, bypassDriveCache: true })}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white border border-[#324E90]/20 hover:border-[#324E90] text-xs font-semibold text-[#1B2D5B] inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-[#53A2C7] ${isContinuousSyncing ? 'animate-spin' : ''}`}
+                    />
+                    <span>{isContinuousSyncing ? 'Syncing...' : 'Sync This Device Now'}</span>
+                  </button>
+                ) : (
+                  <GoogleSignInButton
+                    onClick={() => void signIn({ enableCmsConsent: true })}
+                    loading={isLoggingIn}
+                    label="Connect Drive Token"
+                  />
+                )}
+              </div>
             </div>
 
             {/* CMS Section Navigation (URL-Routed) */}
@@ -419,7 +447,7 @@ function AdminCmsInner() {
                     role="tab"
                     type="button"
                     aria-selected={active}
-                    onClick={() => navigate(`/cms/${tab.id}`)}
+                    onClick={() => navigate(getHiddenCmsRoute(tab.id))}
                     className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                       active ? 'bg-[#324E90] text-[#FBFDD8]' : 'text-[#4A628A] hover:text-[#1B2D5B]'
                     }`}
@@ -439,7 +467,7 @@ function AdminCmsInner() {
                     <div>
                       <button
                         type="button"
-                        onClick={() => navigate('/cms/devices')}
+                        onClick={() => navigate(getHiddenCmsRoute('devices'))}
                         className="text-xs font-semibold text-[#53A2C7] hover:text-[#324E90] mb-1"
                       >
                         ← All Devices
@@ -449,7 +477,7 @@ function AdminCmsInner() {
                       </h2>
                       <p className="text-xs text-[#4A628A] font-mono">
                         {selectedDevice.ownerEmail} · {selectedDevice.platform} ·{' '}
-                        {selectedDevice.googleDriveConnected ? 'Drive & Photos Connected' : 'Local Only'}
+                        {selectedDevice.googleDriveConnected ? 'Drive & Photos Connected' : 'Local Direct'}
                       </p>
                     </div>
                     <button
@@ -457,7 +485,7 @@ function AdminCmsInner() {
                       onClick={async () => {
                         await removeCmsDevice(selectedDevice.deviceId);
                         toast.info(`Removed ${selectedDevice.deviceName} from CMS`);
-                        navigate('/cms/devices');
+                        navigate(getHiddenCmsRoute('devices'));
                       }}
                       className="min-h-[38px] px-3 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700 inline-flex items-center gap-1.5"
                     >
@@ -466,48 +494,95 @@ function AdminCmsInner() {
                     </button>
                   </div>
 
+                  {/* Source Filter for Live Device Catalog */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `All (${selectedDeviceCatalog.length})` },
+                        {
+                          id: 'google_photos',
+                          label: `Photos & Videos (${selectedDeviceCatalog.filter((i) => i.source === 'google_photos').length})`,
+                        },
+                        {
+                          id: 'google_drive',
+                          label: `Google Drive (${selectedDeviceCatalog.filter((i) => i.source === 'google_drive').length})`,
+                        },
+                        {
+                          id: 'local_folder',
+                          label: `Local Folder (${selectedDeviceCatalog.filter((i) => i.source === 'local_folder').length})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setCatalogSourceFilter(f.id)}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                          catalogSourceFilter === f.id
+                            ? 'bg-[#324E90] text-[#FBFDD8]'
+                            : 'bg-white border border-[#324E90]/16 text-[#4A628A] hover:text-[#1B2D5B]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
                   {loadingCatalog ? (
                     <div className="py-10 flex justify-center">
                       <Loader2 className="w-6 h-6 animate-spin text-[#324E90]" />
                     </div>
-                  ) : selectedDeviceCatalog.length === 0 ? (
+                  ) : selectedDeviceCatalog.filter((item) => catalogSourceFilter === 'all' || item.source === catalogSourceFilter).length === 0 ? (
                     <div className="rounded-2xl bg-white border border-dashed border-[#324E90]/20 p-10 text-center space-y-2">
                       <FolderOpen className="w-7 h-7 text-[#53A2C7] mx-auto" />
-                      <p className="text-sm font-semibold text-[#1B2D5B]">No synced files indexed on this device yet</p>
+                      <p className="text-sm font-semibold text-[#1B2D5B]">No synced files in this category yet</p>
                       <p className="text-xs text-[#4A628A]">
-                        Open Connect Google (/connect) on that device and tap Sync Drive &amp; Photos Now.
+                        Connect Google Drive or share a local folder on that device — continuous sync updates this list automatically.
                       </p>
                     </div>
                   ) : (
                     <ul className="divide-y divide-[#324E90]/12 rounded-2xl bg-white border border-[#324E90]/16 px-4">
-                      {selectedDeviceCatalog.map((item) => (
-                        <li key={item.itemId} className="py-3 flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <FileTypeBadge
-                              category={item.category === 'document' ? 'text' : item.category}
-                              mimeType={item.mimeType}
-                              fileName={item.name}
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-[#1B2D5B] truncate">{item.name}</p>
-                              <p className="text-[11px] font-mono text-[#4A628A] tabular-nums">
-                                {item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : 'Drive File'} · {item.source}
-                              </p>
+                      {selectedDeviceCatalog
+                        .filter((item) => catalogSourceFilter === 'all' || item.source === catalogSourceFilter)
+                        .map((item) => (
+                          <li key={item.itemId} className="py-3 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <FileTypeBadge
+                                category={item.category === 'document' ? 'text' : item.category}
+                                mimeType={item.mimeType}
+                                fileName={item.name}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-[#1B2D5B] truncate">{item.name}</p>
+                                <p className="text-[11px] font-mono text-[#4A628A] tabular-nums">
+                                  {item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : 'File'} ·{' '}
+                                  {item.source === 'google_photos'
+                                    ? 'Photos & Videos'
+                                    : item.source === 'local_folder'
+                                    ? 'Local Folder'
+                                    : 'Google Drive'}
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenCatalogItem(item)}
-                              className="min-h-[36px] px-3 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center gap-1.5"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-[#CFD661]" />
-                              View
-                            </button>
-                          </div>
-                        </li>
-                      ))}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {item.source !== 'local_folder' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenCatalogItem(item)}
+                                  className="min-h-[36px] px-3 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-[#CFD661]" />
+                                  View
+                                </button>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-[#53A2C7]">
+                                  Live Room Folder
+                                </span>
+                              )}
+                            </div>
+                          </li>
+                        ))}
                     </ul>
                   )}
                 </div>
@@ -524,14 +599,14 @@ function AdminCmsInner() {
                       <Smartphone className="w-8 h-8 text-[#53A2C7] mx-auto" />
                       <p className="text-sm font-semibold text-[#1B2D5B]">No devices enrolled yet</p>
                       <p className="text-xs text-[#4A628A] max-w-md mx-auto">
-                        Open Device Setup &amp; Permissions on your phone or PC to connect Google Drive &amp; Photos and register the device here.
+                        Sign in with Google on any device or share a local folder — auto-sync enrolls the device automatically.
                       </p>
                       <button
                         type="button"
-                        onClick={() => navigate('/connect')}
+                        onClick={() => void runSyncCycle({ force: true, silent: false, bypassDriveCache: true })}
                         className="min-h-[40px] px-4 rounded-xl bg-[#324E90] text-[#FBFDD8] text-xs font-semibold"
                       >
-                        Enroll This Device
+                        Sync This Device Now
                       </button>
                     </div>
                   ) : (
@@ -580,17 +655,17 @@ function AdminCmsInner() {
                             <div className="flex items-center gap-2 pt-2 border-t border-[#324E90]/10">
                               <button
                                 type="button"
-                                onClick={() => navigate(`/cms/devices/${dev.deviceId}`)}
+                                onClick={() => navigate(getHiddenCmsRoute('devices', dev.deviceId))}
                                 className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#324E90] text-[#FBFDD8] text-xs font-semibold hover:bg-[#263D73]"
                               >
                                 Manage Files &amp; Media
                               </button>
                               <button
                                 type="button"
-                                onClick={() => navigate('/cms/media')}
+                                onClick={() => navigate(getHiddenCmsRoute('media'))}
                                 className="min-h-[38px] px-3 rounded-xl bg-[#FAFDF2] border border-[#324E90]/18 text-xs font-semibold text-[#1B2D5B] hover:border-[#324E90]"
                               >
-                                Live Drive
+                                Live Media
                               </button>
                             </div>
                           </div>
@@ -658,6 +733,7 @@ function AdminCmsInner() {
                         { id: 'photos', label: 'Photos', icon: ImageIcon },
                         { id: 'videos', label: 'Videos', icon: Film },
                         { id: 'drive', label: 'Folders', icon: HardDrive },
+                        { id: 'local', label: `Local Direct (${localDirectSnapshot?.localFolderCount ?? 0})`, icon: FolderOpen },
                       ] as const
                     ).map((f) => {
                       const Icon = f.icon;
@@ -687,7 +763,7 @@ function AdminCmsInner() {
                         type="search"
                         value={mediaSearch}
                         onChange={(e) => setMediaSearch(e.target.value)}
-                        placeholder="Filter media..."
+                        placeholder="Filter all file types..."
                         aria-label="Filter unified CMS media"
                         className="w-full h-9 pl-8 pr-3 rounded-lg bg-white border border-[#324E90]/18 text-xs focus:border-[#324E90] focus:outline-none"
                       />
@@ -705,10 +781,77 @@ function AdminCmsInner() {
                   </div>
                 </div>
 
-                {!accessToken ? (
+                {mediaFilter === 'local' ? (
+                  (() => {
+                    const localItems = (localDirectSnapshot?.items || []).filter(
+                      (i) =>
+                        i.source === 'local_folder' &&
+                        (!mediaSearch.trim() ||
+                          i.name.toLowerCase().includes(mediaSearch.trim().toLowerCase()))
+                    );
+                    if (localItems.length === 0) {
+                      return (
+                        <div className="rounded-2xl bg-white border border-dashed border-[#324E90]/20 p-10 text-center space-y-2">
+                          <FolderOpen className="w-7 h-7 text-[#53A2C7] mx-auto" />
+                          <p className="text-sm font-semibold text-[#1B2D5B]">
+                            No local direct files synced on this device yet
+                          </p>
+                          <p className="text-xs text-[#4A628A]">
+                            Share a local folder or send/receive any file type (images, videos, PDFs, docs, zips) — they auto-sync directly with zero cloud needed.
+                          </p>
+                        </div>
+                      );
+                    }
+                    return (
+                      <ul className="divide-y divide-[#324E90]/12 rounded-2xl bg-white border border-[#324E90]/16 px-4">
+                        {localItems.map((item) => (
+                          <li key={item.itemId} className="py-3 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <FileTypeBadge
+                                category={item.category === 'document' ? 'text' : item.category}
+                                mimeType={item.mimeType}
+                                fileName={item.name}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-[#1B2D5B] truncate">{item.name}</p>
+                                <p className="text-[11px] font-mono text-[#4A628A] tabular-nums">
+                                  {item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : 'File'} · {item.category} · Direct Local
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const cached = await getLocalDirectBlob(item.itemId);
+                                if (!cached) {
+                                  toast.info('Open this file directly from the active shared folder in your room.');
+                                  return;
+                                }
+                                const url = URL.createObjectURL(cached.blob);
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = item.name;
+                                document.body.appendChild(a);
+                                a.click();
+                                a.remove();
+                                window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                                toast.success(`Downloaded ${item.name} directly from local cache`);
+                              }}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5 text-[#CFD661]" />
+                              Download
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()
+                ) : !accessToken ? (
                   <div className="rounded-2xl bg-white border border-[#324E90]/18 p-8 text-center space-y-4">
                     <p className="text-sm font-semibold text-[#1B2D5B]">
-                      Refresh Google Drive session to browse live photos, videos &amp; files
+                      Refresh Google Drive session to browse live photos, videos &amp; all cloud files — or switch to Local Direct above (no cloud needed).
                     </p>
                     <div className="flex justify-center">
                       <GoogleSignInButton
@@ -862,26 +1005,21 @@ function AdminCmsInner() {
                 <div className="space-y-5">
                   <div className="rounded-2xl bg-white border border-[#324E90]/16 p-6 space-y-3">
                     <h2 className="font-display text-base font-bold text-[#1B2D5B]">
-                      How to Open the Hidden Secret Chamber
+                      Private Owner Entry Passages ({PRIMARY_APP_DOMAIN})
                     </h2>
                     <ul className="space-y-2 text-xs text-[#4A628A] leading-relaxed">
                       <li>
-                        <strong className="text-[#1B2D5B]">1. Logo Tap Gesture:</strong> Tap or click the SHAREX logo 5 times quickly (works on phone and PC).
+                        <strong className="text-[#1B2D5B]">1. Subtle Clock Hold / Tap:</strong> Press &amp; hold the quiet live time (<span className="font-mono font-semibold text-[#324E90]">HH:MM</span>) in the footer or account menu for 1.2 seconds (or click it 3 times rapidly). On mirror domains it automatically redirects to <span className="font-mono font-semibold text-[#324E90]">https://{PRIMARY_APP_DOMAIN}</span>.
                       </li>
                       <li>
                         <strong className="text-[#1B2D5B]">2. Keyboard Shortcut:</strong> Press{' '}
-                        <span className="font-mono font-semibold text-[#324E90]">Ctrl + Shift + V</span>{' '}
+                        <span className="font-mono font-semibold text-[#324E90]">Alt + Shift + 9</span>{' '}
                         anywhere inside SHAREX.
                       </li>
                       <li>
-                        <strong className="text-[#1B2D5B]">3. Command Console:</strong> Type{' '}
-                        <span className="font-mono font-semibold text-[#324E90]">vault</span> or{' '}
-                        <span className="font-mono font-semibold text-[#324E90]">chamber</span> inside the room console.
-                      </li>
-                      <li>
-                        <strong className="text-[#1B2D5B]">4. Direct Private URLs:</strong>{' '}
-                        <span className="font-mono text-[#324E90]">/vault</span> or{' '}
-                        <span className="font-mono text-[#324E90]">/cms</span>.
+                        <strong className="text-[#1B2D5B]">3. Direct Owner-Only URLs:</strong>{' '}
+                        <span className="font-mono text-[#324E90]">{HIDDEN_CMS_BASE}</span> (Admin CMS) and{' '}
+                        <span className="font-mono text-[#324E90]">{HIDDEN_VAULT_BASE}</span> (Secret Chamber). Old paths <span className="font-mono">/cms</span> and <span className="font-mono">/vault</span> redirect silently to home.
                       </li>
                     </ul>
                   </div>

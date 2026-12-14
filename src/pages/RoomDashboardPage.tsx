@@ -31,7 +31,7 @@ import { SettingsDrawer } from '../components/layout/SettingsDrawer';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { AccountHeaderControl } from '../components/auth/AccountHeaderControl';
 import { useSharex } from '../contexts/SharexContext';
-import { AppBackForwardControls, useAppNavigation } from '../contexts/AppNavigationContext';
+import { AppBackForwardControls } from '../contexts/AppNavigationContext';
 import type { TransferItem } from '../types/sharex';
 import { formatRoomCode, isValidRoomCode, normalizeRoomCode } from '../utils/protocol';
 import { getRoomRoute, parseRoomTab, type RoomTabId } from '../utils/routeHistory';
@@ -59,7 +59,6 @@ export function RoomDashboardPage() {
   const { code: routeCode, tab: routeTab } = useParams<{ code: string; tab?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { registerLogoSecretTap } = useAppNavigation();
   const isDesktop = useIsDesktop();
 
   const {
@@ -332,9 +331,7 @@ export function RoomDashboardPage() {
 
             <button
               type="button"
-              onClick={() => {
-                registerLogoSecretTap();
-              }}
+              onClick={() => navigate('/')}
               aria-label="SHAREX"
               className="shrink-0"
             >

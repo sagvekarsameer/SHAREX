@@ -1,12 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import {
-  SecretTapDetector,
   canGoBackInApp,
   canGoForwardInApp,
+  getHiddenCmsRoute,
   getSafeFallbackParent,
   recordRouteVisit,
+  resolveSecretTimeTrigger,
   type RouteTrailState,
 } from '../utils/routeHistory';
 
@@ -15,7 +16,7 @@ export interface AppNavigationContextValue {
   canGoForward: boolean;
   goBackSafe: () => void;
   goForwardSafe: () => void;
-  registerLogoSecretTap: () => boolean;
+  triggerSecretTimePassage: (opts: { isAdmin: boolean; isSignedIn: boolean }) => void;
 }
 
 const AppNavigationContext = createContext<AppNavigationContextValue | null>(null);
@@ -30,19 +31,17 @@ export function AppNavigationProvider({ children }: { children: React.ReactNode 
     index: 0,
   }));
 
-  const tapDetectorRef = useRef(new SecretTapDetector(5, 2500));
-
   useEffect(() => {
     const fullPath = `${location.pathname}${location.search}`;
     setTrail((prev) => recordRouteVisit(prev, fullPath, navType));
   }, [location.pathname, location.search, navType]);
 
-  // Hidden global keyboard trigger for Secret Chamber: Ctrl+Shift+V (or Cmd+Shift+V)
+  // New hidden keyboard passage for owner-only portal: Alt+Shift+9 (old Ctrl+Shift+V removed)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+      if (e.altKey && e.shiftKey && (e.key === '9' || e.code === 'Digit9')) {
         e.preventDefault();
-        navigate('/vault/drive');
+        navigate(getHiddenCmsRoute('devices'));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -69,14 +68,22 @@ export function AppNavigationProvider({ children }: { children: React.ReactNode 
     }
   }, [trail, navigate]);
 
-  const registerLogoSecretTap = useCallback((): boolean => {
-    const res = tapDetectorRef.current.registerTap();
-    if (res.triggered) {
-      navigate('/vault/drive');
-      return true;
-    }
-    return false;
-  }, [navigate]);
+  const triggerSecretTimePassage = useCallback(
+    (opts: { isAdmin: boolean; isSignedIn: boolean }) => {
+      const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+      const resolution = resolveSecretTimeTrigger({
+        isAdmin: opts.isAdmin,
+        isSignedIn: opts.isSignedIn,
+        currentHostname,
+      });
+      if (resolution.kind === 'internal') {
+        navigate(resolution.path);
+      } else if (resolution.kind === 'redirect' && typeof window !== 'undefined') {
+        window.location.assign(resolution.url);
+      }
+    },
+    [navigate]
+  );
 
   const value = useMemo<AppNavigationContextValue>(
     () => ({
@@ -84,9 +91,9 @@ export function AppNavigationProvider({ children }: { children: React.ReactNode 
       canGoForward,
       goBackSafe,
       goForwardSafe,
-      registerLogoSecretTap,
+      triggerSecretTimePassage,
     }),
-    [canGoBack, canGoForward, goBackSafe, goForwardSafe, registerLogoSecretTap]
+    [canGoBack, canGoForward, goBackSafe, goForwardSafe, triggerSecretTimePassage]
   );
 
   return <AppNavigationContext.Provider value={value}>{children}</AppNavigationContext.Provider>;

@@ -1,18 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import {
-  Check,
-  Cloud,
-  CloudOff,
-  LayoutGrid,
-  Loader2,
-  LogOut,
-  RefreshCw,
-} from 'lucide-react';
+import { Loader2, LogOut } from 'lucide-react';
 import { toast } from 'sonner';
 import { useGoogleAuth } from '../../contexts/GoogleAuthContext';
-import { useUserSync } from '../../contexts/UserSyncContext';
-import { useAppSelector } from '../../store';
+import { SilentClockTrigger } from '../common/SilentClockTrigger';
 
 function GoogleEmblem({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -37,20 +27,8 @@ function GoogleEmblem({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-function formatSyncTime(ts: number | null): string {
-  if (!ts) return 'Just now';
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return 'Synced';
-  }
-}
-
 export function AccountHeaderControl({ compact = false }: { compact?: boolean }) {
-  const navigate = useNavigate();
-  const { user, isCheckingAuth, isLoggingIn, isAdmin, signIn, signOut } = useGoogleAuth();
-  const { syncState, lastSyncedAt, recentHistory, syncNow } = useUserSync();
-  const trustedCount = useAppSelector((s) => s.settings.trustedDevices.length);
+  const { user, isCheckingAuth, isLoggingIn, authNotice, signIn, signOut } = useGoogleAuth();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -72,6 +50,11 @@ export function AccountHeaderControl({ compact = false }: { compact?: boolean })
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!authNotice) return;
+    toast.error(authNotice, { duration: 7000 });
+  }, [authNotice]);
 
   const handleQuickSignIn = async () => {
     const res = await signIn({ enableCmsConsent: true });
@@ -141,33 +124,23 @@ export function AccountHeaderControl({ compact = false }: { compact?: boolean })
             {displayName.split(' ')[0]}
           </span>
         )}
-        <span
-          aria-label={`Sync status: ${syncState}`}
-          className={`w-2 h-2 rounded-full shrink-0 ${
-            syncState === 'syncing'
-              ? 'bg-[#53A2C7] animate-pulse'
-              : syncState === 'error'
-              ? 'bg-red-500'
-              : 'bg-[#324E90]'
-          }`}
-        />
       </button>
 
       {menuOpen && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border border-[#324E90]/18 shadow-xl p-4 space-y-3 z-50 text-[#1B2D5B]"
+          className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-[#324E90]/18 shadow-xl p-3.5 space-y-2.5 z-50 text-[#1B2D5B]"
         >
-          <div className="flex items-center gap-3 pb-3 border-b border-[#324E90]/12">
+          <div className="flex items-center gap-3 pb-2.5 border-b border-[#324E90]/12">
             {user.photoURL ? (
               <img
                 src={user.photoURL}
                 alt=""
                 referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-full object-cover border border-[#324E90]/20 shrink-0"
+                className="w-9 h-9 rounded-full object-cover border border-[#324E90]/20 shrink-0"
               />
             ) : (
-              <span className="w-10 h-10 rounded-full bg-[#324E90] text-[#FBFDD8] text-xs font-bold flex items-center justify-center shrink-0">
+              <span className="w-9 h-9 rounded-full bg-[#324E90] text-[#FBFDD8] text-xs font-bold flex items-center justify-center shrink-0">
                 {initials}
               </span>
             )}
@@ -177,88 +150,24 @@ export function AccountHeaderControl({ compact = false }: { compact?: boolean })
             </div>
           </div>
 
-          {/* Google + localStorage Sync Summary */}
-          <div className="rounded-xl bg-[#FBFDD8]/70 border border-[#324E90]/15 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#324E90]">
-                {syncState === 'syncing' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#53A2C7]" />
-                ) : syncState === 'error' ? (
-                  <CloudOff className="w-3.5 h-3.5 text-red-600" />
-                ) : (
-                  <Check className="w-3.5 h-3.5 text-[#324E90]" />
-                )}
-                <span>
-                  {syncState === 'syncing'
-                    ? 'Syncing with Google...'
-                    : syncState === 'error'
-                    ? 'Offline / Local saved'
-                    : 'Synced · Google + Local'}
-                </span>
-              </span>
-              <span className="font-mono text-[10px] text-[#4A628A] tabular-nums">
-                {formatSyncTime(lastSyncedAt)}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] text-[#4A628A]">
-              <span>
-                {trustedCount} trusted · {recentHistory.length} recent
-              </span>
-              <button
-                type="button"
-                disabled={syncState === 'syncing'}
-                onClick={() => void syncNow()}
-                className="inline-flex items-center gap-1 font-semibold text-[#324E90] hover:underline disabled:opacity-50"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Sync Now</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                navigate('/connect');
-              }}
-              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-[#1B2D5B] hover:bg-[#FAFDF2] flex items-center gap-2.5 text-left transition-colors"
-            >
-              <Cloud className="w-4 h-4 text-[#53A2C7]" />
-              <span>Google Drive &amp; Photos Sync</span>
-            </button>
-
-            {isAdmin && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  navigate('/cms/devices');
-                }}
-                className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-[#1B2D5B] hover:bg-[#FAFDF2] flex items-center gap-2.5 text-left transition-colors"
-              >
-                <LayoutGrid className="w-4 h-4 text-[#324E90]" />
-                <span>Admin Device CMS</span>
-              </button>
-            )}
-
+          <div className="flex items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
               role="menuitem"
               onClick={async () => {
                 setMenuOpen(false);
                 await signOut();
-                toast.info('Signed out — local settings remain saved on this device');
+                toast.info('Signed out');
               }}
-              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-2.5 text-left transition-colors"
+              className="flex-1 min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-2 text-left transition-colors"
             >
               <LogOut className="w-4 h-4" />
               <span>Sign out</span>
             </button>
+            <SilentClockTrigger
+              className="px-2 py-1"
+              onTriggered={() => setMenuOpen(false)}
+            />
           </div>
         </div>
       )}

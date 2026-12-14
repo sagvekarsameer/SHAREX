@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Cloud, Download, Laptop, Share, Smartphone, X } from 'lucide-react';
+import { Download, Laptop, Share, Smartphone, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { usePWAInstall, type InstallPlatform } from '../../hooks/usePWAInstall';
 
@@ -15,7 +14,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   label,
   className = '',
 }) => {
-  const navigate = useNavigate();
   const { isInstallable, isInstalled, platform, installing, install } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<InstallPlatform>(platform);
@@ -42,8 +40,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     if (isInstallable) {
       const accepted = await install();
       if (accepted) {
-        toast.success('SHAREX installed — connect Google Drive & Photos permissions next if desired.');
-        navigate('/connect');
+        toast.success('SHAREX installed on your device');
       }
       return;
     }
@@ -192,28 +189,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </li>
                 </ol>
               )}
-            </div>
-
-            <div className="rounded-xl bg-[#FAFDF2] border border-[#324E90]/16 p-3.5 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[#1B2D5B] flex items-center gap-1.5">
-                  <Cloud className="w-3.5 h-3.5 text-[#53A2C7] shrink-0" />
-                  <span>Optional: Connect Google Drive &amp; Photos</span>
-                </p>
-                <p className="text-[11px] text-[#4A628A] mt-0.5">
-                  Grant read-only Drive &amp; Photos permissions on this device for synced media access.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setGuideOpen(false);
-                  navigate('/connect');
-                }}
-                className="min-h-[36px] px-3 rounded-lg bg-[#CFD661] text-[#1B2D5B] text-xs font-bold whitespace-nowrap shrink-0 hover:bg-[#c4cc50]"
-              >
-                Set Up
-              </button>
             </div>
 
             <button

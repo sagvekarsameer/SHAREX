@@ -1,17 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
-  Cloud,
   Database,
   Eye,
   EyeOff,
   Laptop,
-  LayoutGrid,
   LogOut,
   Power,
-  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
@@ -23,7 +19,7 @@ import {
 import { toast } from 'sonner';
 import { useSharex } from '../../contexts/SharexContext';
 import { useGoogleAuth } from '../../contexts/GoogleAuthContext';
-import { useUserSync } from '../../contexts/UserSyncContext';
+import { UnauthorizedDomainNotice } from '../auth/UnauthorizedDomainNotice';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { mediaCache, type CacheStats } from '../../utils/mediaCache';
@@ -52,9 +48,15 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
     leaveRoom,
   } = useSharex();
 
-  const navigate = useNavigate();
-  const { user, accessToken, isAdmin, isLoggingIn, signIn, signOut } = useGoogleAuth();
-  const { syncState, lastSyncedAt, recentHistory, syncNow } = useUserSync();
+  const {
+    user,
+    isLoggingIn,
+    authNotice,
+    authErrorCode,
+    unauthorizedHostname,
+    signIn,
+    signOut,
+  } = useGoogleAuth();
   const { isInstalled } = usePWAInstall();
   const [nameDraft, setNameDraft] = useState(settings.deviceName);
   const [savingName, setSavingName] = useState(false);
@@ -338,43 +340,29 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
                 </label>
               </div>
 
-              {/* Google Account, Cloud/Local Sync & Media Cache */}
+              {/* Account & Local Cache */}
               <div className="space-y-3 pt-5 border-t border-[#324E90]/15">
                 <h3 className="text-xs font-semibold text-[#4A628A]">
-                  Google Account, Cloud Sync &amp; Local Cache
+                  Account &amp; Storage
                 </h3>
 
                 <div className="rounded-xl bg-[#FBFDD8]/65 border border-[#324E90]/18 p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Cloud className="w-4 h-4 text-[#53A2C7] shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#1B2D5B] truncate">
-                          {user?.email || 'Not signed in (localStorage only)'}
-                        </p>
-                        <p className="text-[11px] text-[#4A628A]">
-                          {user
-                            ? syncState === 'syncing'
-                              ? 'Syncing settings & devices with Google...'
-                              : lastSyncedAt
-                              ? `Synced with Google + local (${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
-                              : accessToken
-                              ? 'Google account & Drive read-only active'
-                              : 'Google account signed in'
-                            : 'Sign in with Google to sync across devices'}
-                        </p>
-                      </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#1B2D5B] truncate">
+                        {user?.email || 'Not signed in'}
+                      </p>
+                      <p className="text-[11px] text-[#4A628A]">
+                        {user ? 'Signed in with Google' : 'Sign in with Google on this device'}
+                      </p>
                     </div>
                     {user ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          onClose();
-                          navigate('/connect');
-                        }}
-                        className="min-h-[34px] px-3 rounded-lg bg-white border border-[#324E90]/20 text-xs font-semibold text-[#324E90] hover:border-[#324E90] shrink-0"
+                        onClick={() => void signOut()}
+                        className="min-h-[34px] px-3 rounded-lg bg-white border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
                       >
-                        Drive Sync
+                        Sign out
                       </button>
                     ) : (
                       <button
@@ -388,44 +376,12 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
                     )}
                   </div>
 
-                  {user && (
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#324E90]/12">
-                      <span className="text-[11px] text-[#4A628A]">
-                        Cloud + Local: {trustedDevices.length} trusted · {recentHistory.length} transfers
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={syncState === 'syncing'}
-                          onClick={() => void syncNow()}
-                          className="min-h-[30px] px-2.5 rounded-lg bg-white border border-[#324E90]/20 text-[11px] font-semibold text-[#324E90] hover:border-[#324E90] inline-flex items-center gap-1 disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                          <span>Sync Now</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void signOut()}
-                          className="min-h-[30px] px-2.5 rounded-lg bg-white border border-red-200 text-[11px] font-semibold text-red-700 hover:bg-red-50"
-                        >
-                          Sign out
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        navigate('/cms/devices');
-                      }}
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#263D73]"
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5 text-[#CFD661]" />
-                      <span>Open Admin Device CMS</span>
-                    </button>
+                  {authNotice && (
+                    <UnauthorizedDomainNotice
+                      authNotice={authNotice}
+                      authErrorCode={authErrorCode}
+                      hostname={unauthorizedHostname}
+                    />
                   )}
 
                   <div className="pt-2.5 border-t border-[#324E90]/12 flex items-center justify-between gap-2">

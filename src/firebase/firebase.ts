@@ -71,29 +71,55 @@ export function initAuth(
   });
 }
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+export class FirebaseSignInError extends Error {
+  code: string;
+  hostname?: string;
+
+  constructor(code: string, message: string, hostname?: string) {
+    super(message);
+    this.name = 'FirebaseSignInError';
+    this.code = code;
+    this.hostname = hostname;
+  }
+}
+
 export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Google Drive access token was not returned. Please grant Drive & Photos permissions and try again.');
+      throw new FirebaseSignInError(
+        'auth/missing-access-token',
+        'Google Drive access token was not returned. Please grant Drive & Photos permissions and try again.'
+      );
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
-    const code = (err as { code?: string })?.code;
+    const code = (err as { code?: string })?.code || 'auth/unknown';
     if (code === 'auth/unauthorized-domain') {
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-      throw new Error(
-        `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains (project ${firebaseConfig.projectId}).`
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
+      throw new FirebaseSignInError(
+        code,
+        `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" (and www.sharex.in / sharex.in) in Firebase Console → Authentication → Settings → Authorized domains.`,
+        host
       );
     }
     if (code === 'auth/popup-blocked') {
-      throw new Error('Google Sign-In pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
+      throw new FirebaseSignInError(
+        code,
+        'Google Sign-In pop-up was blocked by your browser. Please allow pop-ups for this site and try again.'
+      );
     }
     if (code === 'auth/popup-closed-by-user') {
-      throw new Error('Google Sign-In window was closed before completing sign-in.');
+      throw new FirebaseSignInError(
+        code,
+        'Google Sign-In window was closed before completing sign-in.'
+      );
     }
     throw err;
   } finally {

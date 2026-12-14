@@ -22,11 +22,13 @@ import {
 import { toast } from 'sonner';
 import { SharexLogo } from '../components/common/SharexLogo';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
+import { UnauthorizedDomainNotice } from '../components/auth/UnauthorizedDomainNotice';
 import { VaultLockGate } from '../components/vault/VaultLockGate';
 import { DriveMediaLightbox } from '../components/vault/DriveMediaLightbox';
 import { FileTypeBadge } from '../components/common/FileTypeIcon';
 import { AppBackForwardControls } from '../contexts/AppNavigationContext';
 import { useGoogleAuth } from '../contexts/GoogleAuthContext';
+import { useContinuousSync } from '../contexts/ContinuousSyncContext';
 import { useSharex } from '../contexts/SharexContext';
 import {
   GoogleAuthExpiredError,
@@ -34,10 +36,14 @@ import {
   listDriveFiles,
   type DriveFileItem,
 } from '../services/googleDriveClient';
-import { syncDeviceDriveCatalog } from '../services/cmsFirestoreService';
 import { mediaCache, type CacheStats } from '../utils/mediaCache';
 import { formatBytes } from '../utils/protocol';
-import { parseVaultSection, type VaultSectionId } from '../utils/routeHistory';
+import {
+  getHiddenCmsRoute,
+  getHiddenVaultRoute,
+  parseVaultSection,
+  type VaultSectionId,
+} from '../utils/routeHistory';
 
 interface FolderCrumb {
   id: string;
@@ -55,6 +61,8 @@ function SecretChamberInner() {
     accessToken,
     isLoggingIn,
     authNotice,
+    authErrorCode,
+    unauthorizedHostname,
     isAdmin,
     isVaultEmailAllowed,
     primaryAdminEmail,
@@ -63,8 +71,9 @@ function SecretChamberInner() {
     markTokenExpired,
     lockVault,
   } = useGoogleAuth();
+  const { runSyncCycle } = useContinuousSync();
 
-  const { deviceId, room, selfPeerId, sendFiles } = useSharex();
+  const { room, selfPeerId, sendFiles } = useSharex();
 
   const [folderTrail, setFolderTrail] = useState<FolderCrumb[]>([{ id: 'root', name: 'My Drive' }]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -158,13 +167,10 @@ function SecretChamberInner() {
   };
 
   const handleSyncToCms = async () => {
-    if (!user || files.length === 0) return;
+    if (!user) return;
     setSyncingCms(true);
     try {
-      const count = await syncDeviceDriveCatalog({ user, deviceId, files });
-      toast.success(`Synced ${count} items to Admin CMS registry`);
-    } catch {
-      toast.error('Unable to sync catalog right now.');
+      await runSyncCycle({ force: true, silent: false });
     } finally {
       setSyncingCms(false);
     }
@@ -191,7 +197,7 @@ function SecretChamberInner() {
             {isAdmin && (
               <button
                 type="button"
-                onClick={() => navigate('/cms/devices')}
+                onClick={() => navigate(getHiddenCmsRoute('devices'))}
                 className="min-h-[36px] px-3 rounded-lg bg-[#CFD661] text-[#1B2D5B] border border-[#324E90]/20 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#c4cc50] whitespace-nowrap"
               >
                 <Database className="w-3.5 h-3.5" />
@@ -234,9 +240,13 @@ function SecretChamberInner() {
             </div>
 
             {authNotice && (
-              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                {authNotice}
-              </p>
+              <div className="text-left">
+                <UnauthorizedDomainNotice
+                  authNotice={authNotice}
+                  authErrorCode={authErrorCode}
+                  hostname={unauthorizedHostname}
+                />
+              </div>
             )}
 
             <div className="flex justify-center pt-1">
@@ -316,7 +326,7 @@ function SecretChamberInner() {
                 </button>
                 <button
                   type="button"
-                  disabled={syncingCms || files.length === 0}
+                  disabled={syncingCms}
                   onClick={() => void handleSyncToCms()}
                   className="min-h-[38px] px-3 rounded-xl bg-white border border-[#324E90]/18 text-xs font-semibold text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                 >
@@ -359,7 +369,7 @@ function SecretChamberInner() {
                       aria-selected={active}
                       onClick={() => {
                         setFolderTrail([{ id: 'root', name: 'My Drive' }]);
-                        navigate(`/vault/${tab.id}`);
+                        navigate(getHiddenVaultRoute(tab.id));
                       }}
                       className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                         active

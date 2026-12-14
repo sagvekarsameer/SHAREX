@@ -19,6 +19,11 @@ import type { User } from 'firebase/auth';
 import { db, isAdminEmail } from '../firebase/firebase';
 import { OperationType, handleFirestoreError } from '../firebase/firestoreError';
 import type { DriveFileItem } from './googleDriveClient';
+import {
+  diffCatalogChanges,
+  normalizeDriveItemToCatalogDraft,
+  type NormalizedCatalogDraft,
+} from '../utils/continuousSync';
 
 export interface CmsDeviceRecord {
   deviceId: string;
@@ -136,55 +141,119 @@ export async function enrollOrUpdateDevice(params: {
   }
 }
 
+export async function syncUnifiedDeviceCatalog(params: {
+  user: User;
+  deviceId: string;
+  items: NormalizedCatalogDraft[];
+  pruneStaleLocalFolder?: boolean;
+}): Promise<{ synced: number; created: number; updated: number; skipped: number }> {
+  const safeDeviceId = sanitizeId(params.deviceId, 'dev');
+  const incoming = params.items.slice(0, 45);
+  const basePath = `devices/${safeDeviceId}/catalog`;
+
+  try {
+    // 1. Read existing catalog once to diff safely without ever overwriting immutable createdAt
+    const existingSnap = await getDocs(
+      query(
+        collection(db, 'devices', safeDeviceId, 'catalog'),
+        where('ownerUid', '==', params.user.uid),
+        limit(100)
+      )
+    );
+    const existingItems = existingSnap.docs.map((d) => d.data() as CmsCatalogItem);
+
+    const plan = diffCatalogChanges(existingItems, incoming, {
+      pruneStaleLocalFolder: params.pruneStaleLocalFolder,
+    });
+
+    const totalMutations =
+      plan.toCreate.length + plan.toUpdate.length + plan.toDeleteLocalIds.length;
+
+    const mediaCount = incoming.filter(
+      (item) => item.category === 'image' || item.category === 'video'
+    ).length;
+
+    if (totalMutations > 0) {
+      const batch = writeBatch(db);
+
+      for (const item of plan.toCreate) {
+        const itemId = sanitizeId(item.itemId, 'item');
+        const itemRef = doc(db, 'devices', safeDeviceId, 'catalog', itemId);
+        batch.set(itemRef, {
+          itemId,
+          deviceId: safeDeviceId,
+          ownerUid: params.user.uid,
+          source: item.source,
+          externalFileId: clampString(item.externalFileId, 256) || 'unknown',
+          name: clampString(item.name || 'Untitled', 260) || 'Untitled',
+          mimeType: clampString(item.mimeType || 'application/octet-stream', 128) || 'application/octet-stream',
+          category: item.category,
+          sizeBytes: Math.max(0, Number(item.sizeBytes || 0)),
+          thumbnailUrl: clampString(item.thumbnailUrl || '', 1024),
+          webViewLink: clampString(item.webViewLink || '', 1024),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      for (const item of plan.toUpdate) {
+        const itemId = sanitizeId(item.itemId, 'item');
+        const itemRef = doc(db, 'devices', safeDeviceId, 'catalog', itemId);
+        // Strictly update mutable fields only — never touch immutable itemId/deviceId/ownerUid/createdAt
+        batch.update(itemRef, {
+          name: clampString(item.name || 'Untitled', 260) || 'Untitled',
+          mimeType: clampString(item.mimeType || 'application/octet-stream', 128) || 'application/octet-stream',
+          category: item.category,
+          sizeBytes: Math.max(0, Number(item.sizeBytes || 0)),
+          thumbnailUrl: clampString(item.thumbnailUrl || '', 1024),
+          webViewLink: clampString(item.webViewLink || '', 1024),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      for (const staleId of plan.toDeleteLocalIds) {
+        const itemRef = doc(db, 'devices', safeDeviceId, 'catalog', sanitizeId(staleId, 'item'));
+        batch.delete(itemRef);
+      }
+
+      const deviceRef = doc(db, 'devices', safeDeviceId);
+      batch.update(deviceRef, {
+        totalIndexedFiles: incoming.length,
+        totalIndexedMedia: mediaCount,
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    }
+
+    return {
+      synced: incoming.length,
+      created: plan.toCreate.length,
+      updated: plan.toUpdate.length,
+      skipped: plan.unchangedCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, basePath);
+  }
+}
+
 export async function syncDeviceDriveCatalog(params: {
   user: User;
   deviceId: string;
   files: DriveFileItem[];
 }): Promise<number> {
-  const safeDeviceId = sanitizeId(params.deviceId, 'dev');
-  const slice = params.files.filter((f) => !f.isFolder).slice(0, 35);
-  if (slice.length === 0) return 0;
-
-  const basePath = `devices/${safeDeviceId}/catalog`;
-  try {
-    const batch = writeBatch(db);
-    let mediaCount = 0;
-
-    for (const file of slice) {
-      const itemId = sanitizeId(`gd_${file.id}`, 'item');
-      const source = file.category === 'image' || file.category === 'video' ? 'google_photos' : 'google_drive';
-      if (file.category === 'image' || file.category === 'video') mediaCount += 1;
-
-      const itemRef = doc(db, 'devices', safeDeviceId, 'catalog', itemId);
-      batch.set(itemRef, {
-        itemId,
-        deviceId: safeDeviceId,
-        ownerUid: params.user.uid,
-        source,
-        externalFileId: clampString(file.id, 256),
-        name: clampString(file.name || 'Untitled', 260),
-        mimeType: clampString(file.mimeType || 'application/octet-stream', 128),
-        category: file.category,
-        sizeBytes: Math.max(0, Number(file.size || 0)),
-        thumbnailUrl: clampString(file.thumbnailLink || '', 1024),
-        webViewLink: clampString(file.webViewLink || '', 1024),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const deviceRef = doc(db, 'devices', safeDeviceId);
-    batch.update(deviceRef, {
-      totalIndexedFiles: slice.length,
-      totalIndexedMedia: mediaCount,
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-    return slice.length;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, basePath);
-  }
+  const drafts = params.files
+    .filter((f) => !f.isFolder)
+    .slice(0, 35)
+    .map(normalizeDriveItemToCatalogDraft);
+  if (drafts.length === 0) return 0;
+  const res = await syncUnifiedDeviceCatalog({
+    user: params.user,
+    deviceId: params.deviceId,
+    items: drafts,
+    pruneStaleLocalFolder: false,
+  });
+  return res.synced;
 }
 
 export function subscribeCmsDevices(
@@ -214,17 +283,50 @@ export function subscribeCmsDevices(
   );
 }
 
+export function subscribeDeviceCatalog(
+  user: User,
+  deviceId: string,
+  onItems: (items: CmsCatalogItem[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const safeDeviceId = sanitizeId(deviceId, 'dev');
+  const path = `devices/${safeDeviceId}/catalog`;
+  const admin = isAdminEmail(user.email);
+  const q = admin
+    ? query(collection(db, 'devices', safeDeviceId, 'catalog'), limit(60))
+    : query(
+        collection(db, 'devices', safeDeviceId, 'catalog'),
+        where('ownerUid', '==', user.uid),
+        limit(60)
+      );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as CmsCatalogItem);
+      onItems(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
 export async function listDeviceCatalog(user: User, deviceId: string): Promise<CmsCatalogItem[]> {
   const safeDeviceId = sanitizeId(deviceId, 'dev');
   const path = `devices/${safeDeviceId}/catalog`;
   const admin = isAdminEmail(user.email);
   try {
     const q = admin
-      ? query(collection(db, 'devices', safeDeviceId, 'catalog'), limit(50))
+      ? query(collection(db, 'devices', safeDeviceId, 'catalog'), limit(60))
       : query(
           collection(db, 'devices', safeDeviceId, 'catalog'),
           where('ownerUid', '==', user.uid),
-          limit(50)
+          limit(60)
         );
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as CmsCatalogItem);
@@ -269,14 +371,23 @@ export async function addVaultAllowlistEntry(
 
   try {
     const ref = doc(db, 'vaultAllowlist', entryId);
-    await setDoc(ref, {
-      email: cleanEmail,
-      label: cleanLabel,
-      addedByUid: adminUser.uid,
-      active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        label: cleanLabel,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        email: cleanEmail,
+        label: cleanLabel,
+        addedByUid: adminUser.uid,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     return {
       id: entryId,
       email: cleanEmail,

@@ -5,17 +5,32 @@
 
 ---
 
-## Last Change Summary (2026-12-14 — Release 4)
+## Last Change Summary (2026-12-14 — Release 6)
 
-- **AI Governance & Memory System:** Added `/AI_RULES.md` (living AI ruleset read before every task and updated on important architectural additions) and `/CHANGELOG_AI.md` (complete chronological history + latest change summary).
-- **Visual Active File Transfer Queue:** Built `TransferQueuePanel` and pure queue engine (`src/utils/transferQueue.ts` + unit tests) displaying active P2P outgoing sends with real-time progress bars, combined throughput/ETA, per-file **Pause / Resume / Cancel**, and batch **Pause All / Resume All / Cancel All** controls.
-- **Whole-App Google Sign-In + Bidirectional Firestore ↔ `localStorage` Sync:**
-  - Added `<AccountHeaderControl />` across Landing, Room Dashboard, Join, and Google Connect pages so Google Sign-In works across the whole app (not only inside the Secret Chamber).
-  - Added Firestore `/users/{uid}` sync profile schema (`firebase-blueprint.json`, `firestore.rules` hardened & deployed, `security_spec.md`) and pure merge engine (`src/utils/userCloudSync.ts` + unit tests) syncing SHAREX settings, trusted devices, and metadata-only recent transfer history bidirectionally between Google (Firestore) and `localStorage`, with manual "Sync Now" and offline-first fallback.
+- **Zero Regular-User Exposure of Sync & Admin CMS:** Removed the `Synced · Google + Local` box, `Google Drive & Photos Sync` buttons, and `Admin Device CMS` menu items from `AccountHeaderControl`, `SettingsDrawer`, `LandingPage`, and `PWAInstallButton`. Auto-sync now runs completely silently in the background.
+- **New Unobtrusive Owner Secret Passage + Hidden Routes + `www.sharex.in` Domain:**
+  - Moved Admin Device CMS to hidden owner-only route `/sx-portal-94x` and Secret Chamber to `/sx-chm-94x` (old `/cms*`, `/vault*`, and `/connect` paths now silently redirect to `/`).
+  - Retired old triggers (5 logo taps, `Ctrl+Shift+V`, `vault`/`cms` console commands) and replaced them with: (1) pressing & holding the quiet live clock (`HH:MM` via `SilentClockTrigger` in footer / account menu) for 1.2s or clicking it 3 times rapidly (owner-only; redirects mirror domains to `https://www.sharex.in`), (2) `Alt + Shift + 9`, and (3) direct owner URL `https://www.sharex.in/sx-portal-94x`.
+  - Built `https://www.sharex.in` and `https://sharex.in` directly into Render backend CORS allowlist (`server/src/app.ts`), canonical HTML tags (`index.html`), and Firebase domain authorization notices.
+- **Direct No-Cloud Auto-Sync for New Images & All File Types:** Upgraded `continuousSync.ts` + `ContinuousSyncContext.tsx` + `AdminCmsPage.tsx` so new images, videos, PDFs, audio, Office documents, code, ZIP archives, and every other file type auto-sync directly into local IndexedDB + `localStorage` even with ZERO cloud / offline, with direct download in the hidden CMS `Local Direct` tab.
 
 ---
 
 ## Full Change History (Chronological)
+
+### Release 6 — 2026-12-14: Stealth Owner CMS Routes, Silent No-Cloud All-File-Type Auto-Sync & `www.sharex.in`
+- Removed all visible Google/Local sync boxes, Drive Sync buttons, and Admin Device CMS entries from `AccountHeaderControl.tsx`, `SettingsDrawer.tsx`, `LandingPage.tsx`, `PWAInstallButton.tsx`, and removed `ConnectGooglePage.tsx`.
+- Migrated Admin CMS to `/sx-portal-94x/*` and Secret Chamber to `/sx-chm-94x/*`; redirected `/cms*`, `/vault*`, and `/connect` to `/`.
+- Retired 5-logo-tap, `Ctrl+Shift+V`, and console `vault`/`cms` shortcuts; introduced `<SilentClockTrigger />` (hold subtle `HH:MM` clock for 1.2s or 3 rapid clicks, with `resolveSecretTimeTrigger` restricting CMS to owner and redirecting mirrors to `https://www.sharex.in`) plus `Alt + Shift + 9`.
+- Added built-in CORS allowlist support for `https://www.sharex.in` and `https://sharex.in` in `server/src/app.ts` and canonical/OG links in `index.html`.
+- Upgraded `continuousSync.ts` and `ContinuousSyncContext.tsx` to immediately cache newly transferred P2P files and local shared folder files of ALL file types directly in IndexedDB (`local-direct:*`) with zero cloud dependency, plus added the `Local Direct` viewer/downloader inside `/sx-portal-94x/media`.
+
+### Release 5 — 2026-12-14: Continuous Drive/Photos/Local/CMS Sync, Repeat-Write Rule Fixes & Domain Helper
+- Built pure continuous sync engine (`src/utils/continuousSync.ts` + `src/utils/continuousSync.test.ts`) merging deduplicated Local Folder + Google Photos + Google Videos + Google Drive catalogs, computing create/update/delete/skip diffs, and enforcing online/visibility/cooldown gating.
+- Added `<ContinuousSyncProvider />` (`src/contexts/ContinuousSyncContext.tsx`) mounted in `App.tsx` to continuously sync device online presence, device rename, local shared folder index, and Drive/Photos/Videos media catalogs across local storage, IndexedDB cache, and Firestore CMS.
+- Fixed repeat-sync `PERMISSION_DENIED` issues in `src/services/cmsFirestoreService.ts` (`syncUnifiedDeviceCatalog` + `addVaultAllowlistEntry`) so existing Firestore documents use `update`/`updateDoc` without mutating immutable `createdAt`, and added live `subscribeDeviceCatalog` (`onSnapshot`) for `/cms/devices/:deviceId`.
+- Added `<UnauthorizedDomainNotice />` (`src/components/auth/UnauthorizedDomainNotice.tsx`) with 1-click hostname copy and direct Firebase Auth settings link, wired into `ConnectGooglePage`, `AdminCmsPage`, `SecretChamberPage`, `SettingsDrawer`, and `AccountHeaderControl`.
+- Updated `/AI_RULES.md` with Continuous Sync, diff-safe Firestore `createdAt` update invariant, and Firebase Authorized Domain guidance.
 
 ### Release 4 — 2026-12-14: Active Send Queue, Whole-App Google Auth & Cloud/Local Sync, AI Rules
 - Created `/AI_RULES.md` and `/CHANGELOG_AI.md` to establish persistent AI rules and change tracking across sessions.
