@@ -28,7 +28,6 @@
     "axios": "^1.22.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "firebase": "^13.5.0",
     "html5-qrcode": "^2.3.9",
     "ioredis": "^6.1.1",
     "jszip": "^3.10.2",
