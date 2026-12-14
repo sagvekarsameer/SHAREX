@@ -70,6 +70,7 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     const startedAt = Date.now();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
     const origin = req.headers.origin;
     if (origin) {

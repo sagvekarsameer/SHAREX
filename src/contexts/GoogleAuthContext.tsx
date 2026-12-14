@@ -5,6 +5,7 @@ import {
   clearAccessToken,
   getAccessToken,
   googleSignIn,
+  googleSignInWithRedirect,
   googleSignOut,
   initAuth,
   isAdminEmail,
@@ -44,6 +45,7 @@ export interface GoogleAuthContextValue {
   authNotice: string | null;
   authErrorCode: string | null;
   unauthorizedHostname: string | null;
+  canRetryWithRedirect: boolean;
   isAdmin: boolean;
   isVaultEmailAllowed: boolean;
   cmsSyncConsent: boolean;
@@ -51,7 +53,8 @@ export interface GoogleAuthContextValue {
   vaultStatus: VaultStatusResponse | null;
   vaultUnlocked: boolean;
   loadingVaultStatus: boolean;
-  signIn: (opts?: { enableCmsConsent?: boolean }) => Promise<{ user: User; accessToken: string } | null>;
+  signIn: (opts?: { enableCmsConsent?: boolean }) => Promise<{ user: User; accessToken: string | null } | null>;
+  signInWithRedirectFallback: (opts?: { enableCmsConsent?: boolean }) => Promise<void>;
   signOut: () => Promise<void>;
   markTokenExpired: (message?: string) => void;
   setCmsSyncConsent: (enabled: boolean) => Promise<void>;
@@ -72,6 +75,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [unauthorizedHostname, setUnauthorizedHostname] = useState<string | null>(null);
+  const [canRetryWithRedirect, setCanRetryWithRedirect] = useState(false);
   const [isVaultEmailAllowed, setIsVaultEmailAllowed] = useState(false);
   const [cmsSyncConsent, setCmsSyncConsentState] = useState<boolean>(() => readStoredConsent());
 
@@ -167,6 +171,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       setAuthNotice(null);
       setAuthErrorCode(null);
       setUnauthorizedHostname(null);
+      setCanRetryWithRedirect(false);
       try {
         const result = await googleSignIn();
         setUser(result.user);
@@ -180,17 +185,21 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
             // ignore
           }
         }
-        void syncCurrentDeviceRecord(result.user, true, nextConsent, { status: 'online' });
+        void syncCurrentDeviceRecord(result.user, Boolean(result.accessToken), nextConsent, {
+          status: 'online',
+        });
         return result;
       } catch (err) {
         const errCode = (err as { code?: string })?.code || null;
         const host = (err as { hostname?: string })?.hostname || null;
+        const retryRedirect = Boolean((err as { canRetryWithRedirect?: boolean })?.canRetryWithRedirect);
         const message =
           err instanceof Error
             ? err.message
             : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.';
         setAuthErrorCode(errCode);
         setUnauthorizedHostname(host);
+        setCanRetryWithRedirect(retryRedirect);
         setAuthNotice(message);
         return null;
       } finally {
@@ -199,6 +208,36 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
     },
     [cmsSyncConsent, syncCurrentDeviceRecord]
   );
+
+  const signInWithRedirectFallback = useCallback(async (opts?: { enableCmsConsent?: boolean }) => {
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    setAuthErrorCode(null);
+    setUnauthorizedHostname(null);
+    setCanRetryWithRedirect(false);
+    if (typeof opts?.enableCmsConsent === 'boolean') {
+      setCmsSyncConsentState(opts.enableCmsConsent);
+      try {
+        localStorage.setItem(CONSENT_STORAGE_KEY, String(opts.enableCmsConsent));
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await googleSignInWithRedirect();
+    } catch (err) {
+      const errCode = (err as { code?: string })?.code || null;
+      const host = (err as { hostname?: string })?.hostname || null;
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Full-page Google Sign-In could not be started.';
+      setAuthErrorCode(errCode);
+      setUnauthorizedHostname(host);
+      setAuthNotice(message);
+      setIsLoggingIn(false);
+    }
+  }, []);
 
   const signOut = useCallback(async () => {
     if (user) {
@@ -213,6 +252,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
     setAuthNotice(null);
     setAuthErrorCode(null);
     setUnauthorizedHostname(null);
+    setCanRetryWithRedirect(false);
   }, [user, cmsSyncConsent, syncCurrentDeviceRecord]);
 
   const markTokenExpired = useCallback((message?: string) => {
@@ -293,6 +333,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       authNotice,
       authErrorCode,
       unauthorizedHostname,
+      canRetryWithRedirect,
       isAdmin,
       isVaultEmailAllowed,
       cmsSyncConsent,
@@ -301,6 +342,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       vaultUnlocked,
       loadingVaultStatus,
       signIn,
+      signInWithRedirectFallback,
       signOut,
       markTokenExpired,
       setCmsSyncConsent,
@@ -318,6 +360,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       authNotice,
       authErrorCode,
       unauthorizedHostname,
+      canRetryWithRedirect,
       isAdmin,
       isVaultEmailAllowed,
       cmsSyncConsent,
@@ -325,6 +368,7 @@ export function GoogleAuthProvider({ children }: { children: React.ReactNode }) 
       vaultUnlocked,
       loadingVaultStatus,
       signIn,
+      signInWithRedirectFallback,
       signOut,
       markTokenExpired,
       setCmsSyncConsent,

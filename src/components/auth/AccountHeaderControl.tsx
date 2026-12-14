@@ -28,7 +28,16 @@ function GoogleEmblem({ className = 'w-4 h-4' }: { className?: string }) {
 }
 
 export function AccountHeaderControl({ compact = false }: { compact?: boolean }) {
-  const { user, isCheckingAuth, isLoggingIn, authNotice, signIn, signOut } = useGoogleAuth();
+  const {
+    user,
+    isCheckingAuth,
+    isLoggingIn,
+    authNotice,
+    canRetryWithRedirect,
+    signIn,
+    signInWithRedirectFallback,
+    signOut,
+  } = useGoogleAuth();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -53,8 +62,22 @@ export function AccountHeaderControl({ compact = false }: { compact?: boolean })
 
   useEffect(() => {
     if (!authNotice) return;
+
+    if (canRetryWithRedirect) {
+      toast.error(authNotice, {
+        duration: 9000,
+        action: {
+          label: 'Use Full-Page Sign-In',
+          onClick: () => {
+            void signInWithRedirectFallback({ enableCmsConsent: true });
+          },
+        },
+      });
+      return;
+    }
+
     toast.error(authNotice, { duration: 7000 });
-  }, [authNotice]);
+  }, [authNotice, canRetryWithRedirect, signInWithRedirectFallback]);
 
   const handleQuickSignIn = async () => {
     const res = await signIn({ enableCmsConsent: true });

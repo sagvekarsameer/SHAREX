@@ -5,18 +5,30 @@
 
 ---
 
-## Last Change Summary (2026-12-14 — Release 6)
+## Last Change Summary (2026-12-14 — Release 8)
 
-- **Zero Regular-User Exposure of Sync & Admin CMS:** Removed the `Synced · Google + Local` box, `Google Drive & Photos Sync` buttons, and `Admin Device CMS` menu items from `AccountHeaderControl`, `SettingsDrawer`, `LandingPage`, and `PWAInstallButton`. Auto-sync now runs completely silently in the background.
-- **New Unobtrusive Owner Secret Passage + Hidden Routes + `www.sharex.in` Domain:**
-  - Moved Admin Device CMS to hidden owner-only route `/sx-portal-94x` and Secret Chamber to `/sx-chm-94x` (old `/cms*`, `/vault*`, and `/connect` paths now silently redirect to `/`).
-  - Retired old triggers (5 logo taps, `Ctrl+Shift+V`, `vault`/`cms` console commands) and replaced them with: (1) pressing & holding the quiet live clock (`HH:MM` via `SilentClockTrigger` in footer / account menu) for 1.2s or clicking it 3 times rapidly (owner-only; redirects mirror domains to `https://www.sharex.in`), (2) `Alt + Shift + 9`, and (3) direct owner URL `https://www.sharex.in/sx-portal-94x`.
-  - Built `https://www.sharex.in` and `https://sharex.in` directly into Render backend CORS allowlist (`server/src/app.ts`), canonical HTML tags (`index.html`), and Firebase domain authorization notices.
-- **Direct No-Cloud Auto-Sync for New Images & All File Types:** Upgraded `continuousSync.ts` + `ContinuousSyncContext.tsx` + `AdminCmsPage.tsx` so new images, videos, PDFs, audio, Office documents, code, ZIP archives, and every other file type auto-sync directly into local IndexedDB + `localStorage` even with ZERO cloud / offline, with direct download in the hidden CMS `Local Direct` tab.
+- **Hidden Firebase URLs & Branded `www.sharex.in` Sign-In Proxy:**
+  - Added `/__/auth/:path*` and `/__/firebase/init.json` reverse-proxy rewrites in `vercel.json` and dynamic `resolveFirebaseAuthDomain()` in `src/firebase/authHelpers.ts` + `src/firebase/firebase.ts` so production Google Sign-In on `www.sharex.in` / `sharex.in` shows `www.sharex.in` instead of `gen-lang-client-0649928994.firebaseapp.com` (while preserving default auth domain on localhost and preview hosts).
+  - Stripped all internal Firebase URLs, Firebase Console links, and project IDs from `UnauthorizedDomainNotice.tsx`, `AccountHeaderControl.tsx`, and `authHelpers.ts` error messages.
+- **Direct Device Google Account Connection (Zero Pre-Written Email):**
+  - Removed both `login_hint` and default `prompt: 'select_account'` from `GoogleAuthProvider` (`src/firebase/firebase.ts`) so devices already signed into a Google account connect directly without pre-filling an email or forcing an extra account-entry prompt.
+  - Removed hardcoded owner email text from pre-auth / unauthorized prompts in `AdminCmsPage.tsx` and `SecretChamberPage.tsx`.
 
 ---
 
 ## Full Change History (Chronological)
+
+### Release 8 — 2026-12-14: Branded `www.sharex.in` Auth Proxy, Zero Exposed Firebase URLs & Direct Device Sign-In
+- Added `/__/auth/:path*` and `/__/firebase/init.json` reverse-proxy rewrites in `vercel.json` and `resolveFirebaseAuthDomain()` in `src/firebase/authHelpers.ts` (with unit tests in `src/firebase/authHelpers.test.ts` and optional `VITE_FIREBASE_AUTH_DOMAIN` in `.env.example`) to mask `firebaseapp.com` behind `www.sharex.in` in production.
+- Removed `prompt: 'select_account'` and `login_hint` from default Google sign-in in `src/firebase/firebase.ts` so browsers/devices already signed into Google connect directly without pre-filling any default email.
+- Removed all Firebase Console URLs, project IDs, and Firebase text from `UnauthorizedDomainNotice.tsx`, `AccountHeaderControl.tsx`, and `authHelpers.ts`, and removed pre-login hardcoded owner emails from `AdminCmsPage.tsx` and `SecretChamberPage.tsx`.
+- Updated `/AI_RULES.md` with branded custom authDomain proxy and zero-exposed-Firebase-URL invariants.
+
+### Release 7 — 2026-12-14: Google Sign-In Popup Auto-Close Fix, COOP Headers & Mobile PWA Redirect Fallback
+- Created `src/firebase/authHelpers.ts` and `src/firebase/authHelpers.test.ts` for pure Firebase Auth error classification (`auth/unauthorized-domain`, `auth/popup-blocked`, `auth/popup-closed-by-user`, `auth/cancelled-popup-request`, `auth/operation-not-allowed`, `auth/network-request-failed`), iframe-safe redirect fallback gating, and non-throwing OAuth access token extraction.
+- Hardened `src/firebase/firebase.ts` and `src/contexts/GoogleAuthContext.tsx`: removed hardcoded `login_hint`, deduplicated concurrent `googleSignIn()` requests, restored redirect sign-in credentials via `getRedirectResult(auth)` in memory only, allowed sign-in without throwing when Drive scope token is absent, and exposed top-level-only `signInWithRedirectFallback`.
+- Wired 1-click **Copy Domain** and **Use Full-Page Sign-In** actions into `AccountHeaderControl.tsx`, `UnauthorizedDomainNotice.tsx`, `SettingsDrawer.tsx`, `AdminCmsPage.tsx`, and `SecretChamberPage.tsx`.
+- Added `Cross-Origin-Opener-Policy: same-origin-allow-popups` to `vercel.json` and `server/src/app.ts`, excluded `/^\/__\//` from Workbox `navigateFallbackDenylist` in `vite.config.ts`, and updated `/AI_RULES.md`.
 
 ### Release 6 — 2026-12-14: Stealth Owner CMS Routes, Silent No-Cloud All-File-Type Auto-Sync & `www.sharex.in`
 - Removed all visible Google/Local sync boxes, Drive Sync buttons, and Admin Device CMS entries from `AccountHeaderControl.tsx`, `SettingsDrawer.tsx`, `LandingPage.tsx`, `PWAInstallButton.tsx`, and removed `ConnectGooglePage.tsx`.

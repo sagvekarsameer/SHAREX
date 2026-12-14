@@ -63,10 +63,11 @@ function SecretChamberInner() {
     authNotice,
     authErrorCode,
     unauthorizedHostname,
+    canRetryWithRedirect,
     isAdmin,
     isVaultEmailAllowed,
-    primaryAdminEmail,
     signIn,
+    signInWithRedirectFallback,
     signOut,
     markTokenExpired,
     lockVault,
@@ -233,9 +234,7 @@ function SecretChamberInner() {
                 Connect Google Drive &amp; Photos
               </h1>
               <p className="text-sm text-[#4A628A] leading-relaxed">
-                Chamber passcode verified. Sign in with{' '}
-                <span className="font-mono font-semibold text-[#324E90]">{primaryAdminEmail}</span>{' '}
-                (or an admin-invited Google account) to browse, cache, preview, and download private Google Drive files, photos, and videos.
+                Chamber passcode verified. Sign in with an authorized Google account to browse, cache, preview, and download private Google Drive files, photos, and videos.
               </p>
             </div>
 
@@ -245,6 +244,10 @@ function SecretChamberInner() {
                   authNotice={authNotice}
                   authErrorCode={authErrorCode}
                   hostname={unauthorizedHostname}
+                  canRetryWithRedirect={canRetryWithRedirect}
+                  onRetryWithRedirect={() =>
+                    void signInWithRedirectFallback({ enableCmsConsent: true })
+                  }
                 />
               </div>
             )}
@@ -269,8 +272,7 @@ function SecretChamberInner() {
               Account Not Invited to Secret Chamber
             </h1>
             <p className="text-sm text-[#4A628A] leading-relaxed">
-              Signed in as <span className="font-mono text-[#1B2D5B]">{user.email}</span>. Only{' '}
-              <span className="font-mono font-semibold text-[#324E90]">{primaryAdminEmail}</span> or accounts explicitly invited in Admin CMS can open this private filesystem.
+              Signed in as <span className="font-mono text-[#1B2D5B]">{user.email}</span>. Only owner or invited accounts can open this private filesystem.
             </p>
             <div className="flex items-center justify-center gap-2.5 pt-2">
               <button

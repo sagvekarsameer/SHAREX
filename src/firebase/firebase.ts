@@ -1,13 +1,20 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  classifyFirebaseAuthError,
+  extractOAuthAccessToken,
+  resolveFirebaseAuthDomain,
+} from './authHelpers';
 
 export const PRIMARY_ADMIN_EMAIL = 'sagvekarsameer2025@gmail.com';
 export const ADMIN_EMAILS = ['sagvekarsameer2025@gmail.com', 'sagvekarsameer03@gmail.com'] as const;
@@ -17,22 +24,62 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.photos.readonly',
 ] as const;
 
-export const app = initializeApp(firebaseConfig);
+const runtimeHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+const customAuthDomainOverride =
+  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+    ?.VITE_FIREBASE_AUTH_DOMAIN || '';
+
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  authDomain: resolveFirebaseAuthDomain(
+    firebaseConfig.authDomain,
+    runtimeHostname,
+    customAuthDomainOverride
+  ),
+};
+
+export const app = initializeApp(resolvedFirebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  provider.addScope(scope);
+/**
+ * Builds the GoogleAuthProvider WITHOUT login_hint or forced prompt='select_account'
+ * by default so devices already logged into a Google account connect directly without
+ * pre-filling a default email or forcing an unnecessary email entry prompt.
+ */
+function buildGoogleProvider(forceAccountChooser = false): GoogleAuthProvider {
+  const googleProvider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    googleProvider.addScope(scope);
+  }
+  if (forceAccountChooser) {
+    googleProvider.setCustomParameters({
+      prompt: 'select_account',
+    });
+  }
+  return googleProvider;
 }
-provider.setCustomParameters({
-  login_hint: PRIMARY_ADMIN_EMAIL,
-  prompt: 'select_account',
-});
+
+const directProvider = buildGoogleProvider(false);
 
 // Strict in-memory OAuth access token cache (never persisted to localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let inFlightSignInPromise: Promise<{ user: User; accessToken: string | null }> | null = null;
+let redirectResultChecked = false;
+
+export function isEmbeddedInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function canUseRedirectSignIn(): boolean {
+  return typeof window !== 'undefined' && !isEmbeddedInIframe();
+}
 
 async function testConnection(): Promise<void> {
   if (typeof window === 'undefined') return;
@@ -57,6 +104,23 @@ export function initAuth(
   onAuthSuccess?: (user: User, token: string | null) => void,
   onAuthFailure?: () => void
 ): () => void {
+  if (!redirectResultChecked && typeof window !== 'undefined') {
+    redirectResultChecked = true;
+    void getRedirectResult(auth)
+      .then((redirectResult) => {
+        if (!redirectResult?.user) return;
+        const credential = GoogleAuthProvider.credentialFromResult(redirectResult);
+        const token = extractOAuthAccessToken(credential);
+        if (token) {
+          cachedAccessToken = token;
+        }
+        onAuthSuccess?.(redirectResult.user, cachedAccessToken);
+      })
+      .catch(() => {
+        // Ignore redirect errors when no redirect flow was initiated
+      });
+  }
+
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
@@ -71,59 +135,95 @@ export function initAuth(
   });
 }
 
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
-
 export class FirebaseSignInError extends Error {
   code: string;
   hostname?: string;
+  canRetryWithRedirect: boolean;
 
-  constructor(code: string, message: string, hostname?: string) {
+  constructor(code: string, message: string, hostname?: string, canRetryWithRedirect = false) {
     super(message);
     this.name = 'FirebaseSignInError';
     this.code = code;
     this.hostname = hostname;
+    this.canRetryWithRedirect = canRetryWithRedirect;
   }
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignIn(options?: {
+  forceAccountChooser?: boolean;
+}): Promise<{ user: User; accessToken: string | null }> {
+  if (inFlightSignInPromise) {
+    return inFlightSignInPromise;
+  }
+
+  const chosenProvider = options?.forceAccountChooser
+    ? buildGoogleProvider(true)
+    : directProvider;
+
+  const runSignIn = async (): Promise<{ user: User; accessToken: string | null }> => {
+    try {
+      isSigningIn = true;
+      const result = await signInWithPopup(auth, chosenProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const token = extractOAuthAccessToken(credential);
+      if (token) {
+        cachedAccessToken = token;
+      }
+      return { user: result.user, accessToken: token };
+    } catch (err) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
+      const classified = classifyFirebaseAuthError(err, {
+        hostname: host,
+        isEmbedded: isEmbeddedInIframe(),
+      });
+      throw new FirebaseSignInError(
+        classified.code,
+        classified.message,
+        classified.hostname,
+        classified.canRetryWithRedirect
+      );
+    } finally {
+      isSigningIn = false;
+      inFlightSignInPromise = null;
+    }
+  };
+
+  inFlightSignInPromise = runSignIn();
+  return inFlightSignInPromise;
+}
+
+/**
+ * Full-page redirect fallback for standalone mobile PWAs or browsers where popups
+ * get blocked/severed on top-level custom domains like www.sharex.in.
+ */
+export async function googleSignInWithRedirect(options?: {
+  forceAccountChooser?: boolean;
+}): Promise<void> {
+  if (!canUseRedirectSignIn()) {
+    throw new FirebaseSignInError(
+      'auth/redirect-unsupported-in-iframe',
+      'Full-page sign-in requires opening SHAREX in a top-level browser tab.'
+    );
+  }
+  const chosenProvider = options?.forceAccountChooser
+    ? buildGoogleProvider(true)
+    : directProvider;
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new FirebaseSignInError(
-        'auth/missing-access-token',
-        'Google Drive access token was not returned. Please grant Drive & Photos permissions and try again.'
-      );
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    await signInWithRedirect(auth, chosenProvider);
   } catch (err) {
-    const code = (err as { code?: string })?.code || 'auth/unknown';
-    if (code === 'auth/unauthorized-domain') {
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
-      throw new FirebaseSignInError(
-        code,
-        `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" (and www.sharex.in / sharex.in) in Firebase Console → Authentication → Settings → Authorized domains.`,
-        host
-      );
-    }
-    if (code === 'auth/popup-blocked') {
-      throw new FirebaseSignInError(
-        code,
-        'Google Sign-In pop-up was blocked by your browser. Please allow pop-ups for this site and try again.'
-      );
-    }
-    if (code === 'auth/popup-closed-by-user') {
-      throw new FirebaseSignInError(
-        code,
-        'Google Sign-In window was closed before completing sign-in.'
-      );
-    }
-    throw err;
-  } finally {
     isSigningIn = false;
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'www.sharex.in';
+    const classified = classifyFirebaseAuthError(err, {
+      hostname: host,
+      isEmbedded: false,
+    });
+    throw new FirebaseSignInError(
+      classified.code,
+      classified.message,
+      classified.hostname,
+      false
+    );
   }
 }
 

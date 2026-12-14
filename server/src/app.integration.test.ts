@@ -154,6 +154,7 @@ describe('Backend Full Production Integration (REST API + Socket.IO + Auth + Rel
     assert.equal(rootRes.status, 200);
     assert.equal(rootRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(rootRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.equal(rootRes.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
     const rootJson = (await rootRes.json()) as {
       ok: boolean;
       service: string;

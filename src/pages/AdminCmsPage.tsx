@@ -78,10 +78,12 @@ function AdminCmsInner() {
     authNotice,
     authErrorCode,
     unauthorizedHostname,
+    canRetryWithRedirect,
     isAdmin,
     primaryAdminEmail,
     vaultStatus,
     signIn,
+    signInWithRedirectFallback,
     signOut,
     markTokenExpired,
     lockVault,
@@ -347,15 +349,17 @@ function AdminCmsInner() {
             <div className="space-y-2">
               <h1 className="font-display text-xl font-bold text-[#1B2D5B]">Admin CMS Sign-In</h1>
               <p className="text-sm text-[#4A628A] leading-relaxed">
-                Sign in with your verified admin Google account (
-                <span className="font-mono font-semibold text-[#324E90]">{primaryAdminEmail}</span>
-                ) to manage all connected devices, view Google Drive &amp; Photos media, and download files in one place.
+                Sign in with your verified owner Google account to manage connected devices, view media, and download files in one place.
               </p>
             </div>
             <UnauthorizedDomainNotice
               authErrorCode={authErrorCode}
               authNotice={authNotice}
               hostname={unauthorizedHostname}
+              canRetryWithRedirect={canRetryWithRedirect}
+              onRetryWithRedirect={() =>
+                void signInWithRedirectFallback({ enableCmsConsent: true })
+              }
             />
             <div className="flex justify-center">
               <GoogleSignInButton
@@ -369,9 +373,7 @@ function AdminCmsInner() {
             <ShieldAlert className="w-10 h-10 text-red-700 mx-auto" />
             <h1 className="font-display text-xl font-bold text-[#1B2D5B]">Admin Access Required</h1>
             <p className="text-sm text-[#4A628A]">
-              Signed in as <span className="font-mono">{user.email}</span>. Only{' '}
-              <span className="font-mono font-semibold text-[#324E90]">{primaryAdminEmail}</span>{' '}
-              can manage the Admin CMS.
+              Signed in as <span className="font-mono">{user.email}</span>. Only the verified owner account can manage the Admin CMS.
             </p>
             <button
               type="button"

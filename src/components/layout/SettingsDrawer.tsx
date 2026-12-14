@@ -54,7 +54,9 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
     authNotice,
     authErrorCode,
     unauthorizedHostname,
+    canRetryWithRedirect,
     signIn,
+    signInWithRedirectFallback,
     signOut,
   } = useGoogleAuth();
   const { isInstalled } = usePWAInstall();
@@ -381,6 +383,10 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
                       authNotice={authNotice}
                       authErrorCode={authErrorCode}
                       hostname={unauthorizedHostname}
+                      canRetryWithRedirect={canRetryWithRedirect}
+                      onRetryWithRedirect={() =>
+                        void signInWithRedirectFallback({ enableCmsConsent: true })
+                      }
                     />
                   )}
 
