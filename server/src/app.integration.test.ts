@@ -189,10 +189,16 @@ describe('Backend Full Production Integration (REST API + Socket.IO + Auth + Rel
     const allowedOrigin = 'https://sharex-mwwlcrkt0-demo.vercel.app';
     const preflight = await fetch(`${baseUrl}/api/ice-config`, {
       method: 'OPTIONS',
-      headers: { Origin: allowedOrigin },
+      headers: {
+        Origin: allowedOrigin,
+        'Access-Control-Request-Headers': 'cache-control, authorization',
+      },
     });
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
+    const allowHeaders = (preflight.headers.get('access-control-allow-headers') || '').toLowerCase();
+    assert.ok(allowHeaders.includes('authorization'));
+    assert.ok(allowHeaders.includes('cache-control'));
 
     const blocked = await fetch(`${baseUrl}/api/ice-config`, {
       headers: { Origin: 'https://malicious-site.evil' },

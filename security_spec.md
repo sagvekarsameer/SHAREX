@@ -22,3 +22,7 @@
 10. **Client Timestamp Forgery**: User A creating `/devices/dev_1` with a backdated `createdAt` not equal to `request.time`.
 11. **Orphaned Catalog Item Write**: User A creating `/devices/nonexistent_dev/catalog/item_1` where parent device does not exist.
 12. **Non-Admin Vault Allowlist Escalation**: Non-admin User B creating `/vaultAllowlist/user_b` to grant themselves Secret Chamber access.
+13. **Cross-User Sync Profile Read/List**: User B calling `GET /users/user_a_uid` or `LIST /users` (must always deny).
+14. **User Sync Profile Oversized Payload / Shadow Key**: User A writing `trustedDevicesJson` > 16384 chars or adding shadow key `accessToken` to `/users/user_a_uid`.
+15. **User Sync Settings Schema Tampering**: User A writing non-boolean values or extra keys inside `/users/{uid}.settings`.
+

@@ -2,10 +2,15 @@ import React from 'react';
 
 interface SharexLogoProps {
   compact?: boolean;
+  hideWordmarkOnMobile?: boolean;
   className?: string;
 }
 
-export function SharexLogo({ compact = false, className = '' }: SharexLogoProps) {
+export function SharexLogo({
+  compact = false,
+  hideWordmarkOnMobile = false,
+  className = '',
+}: SharexLogoProps) {
   return (
     <span className={`inline-flex items-center gap-2.5 select-none whitespace-nowrap shrink-0 ${className}`}>
       <svg
@@ -29,7 +34,11 @@ export function SharexLogo({ compact = false, className = '' }: SharexLogoProps)
         <circle cx="21.5" cy="11.5" r="1.9" fill="#53A2C7" />
         <circle cx="10.5" cy="20.5" r="1.9" fill="#53A2C7" />
       </svg>
-      <span className="font-display text-lg font-bold tracking-tight text-[#324E90]">
+      <span
+        className={`font-display text-lg font-bold tracking-tight text-[#324E90] ${
+          hideWordmarkOnMobile ? 'hidden sm:inline' : ''
+        }`}
+      >
         SHAREX
       </span>
     </span>

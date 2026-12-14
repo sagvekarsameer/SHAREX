@@ -225,9 +225,75 @@
         }
       },
       "required": ["email", "role", "createdAt"]
+    },
+    "UserSyncProfile": {
+      "title": "UserSyncProfile",
+      "description": "Per-user cloud sync document mirroring localStorage SHAREX preferences, trusted devices, and recent transfer metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "settings": {
+          "type": "object",
+          "description": "Synced SHAREX preference toggles"
+        },
+        "trustedDevicesJson": {
+          "type": "string",
+          "maxLength": 16384
+        },
+        "recentTransfersJson": {
+          "type": "string",
+          "maxLength": 16384
+        },
+        "clientUpdatedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "settings",
+        "trustedDevicesJson",
+        "recentTransfersJson",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserSyncProfile" },
+      "description": "Private per-user sync document mirroring SHAREX settings, trusted devices, and metadata-only transfer history between Google account and localStorage."
+    },
     "/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceRecord" },
       "description": "Registered SHAREX devices with Google Drive/Photos connection and Admin CMS sync status."

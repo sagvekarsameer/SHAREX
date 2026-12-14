@@ -21,6 +21,7 @@ import { ConnectDeviceModal } from '../components/connection/ConnectDeviceModal'
 import { QrScannerModal } from '../components/connection/QrScannerModal';
 import { ConnectedDevicesPanel } from '../components/devices/ConnectedDevicesPanel';
 import { FileUploadZone } from '../components/upload/FileUploadZone';
+import { TransferQueuePanel } from '../components/transfers/TransferQueuePanel';
 import { TransfersPanel } from '../components/transfers/TransfersPanel';
 import { EncryptedNotesPanel } from '../components/transfers/EncryptedNotesPanel';
 import { SharedFilesystemPanel } from '../components/filesystem/SharedFilesystemPanel';
@@ -28,6 +29,7 @@ import { CommandConsolePanel } from '../components/console/CommandConsolePanel';
 import { MediaPreviewModal } from '../components/preview/MediaPreviewModal';
 import { SettingsDrawer } from '../components/layout/SettingsDrawer';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { AccountHeaderControl } from '../components/auth/AccountHeaderControl';
 import { useSharex } from '../contexts/SharexContext';
 import { AppBackForwardControls, useAppNavigation } from '../contexts/AppNavigationContext';
 import type { TransferItem } from '../types/sharex';
@@ -323,9 +325,9 @@ export function RoomDashboardPage() {
     <div className="min-h-dvh bg-[#FAFDF2] text-[#1B2D5B] flex flex-col">
       {/* Clean Minimal Sticky Top Bar (52px mobile / 56px desktop) */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#324E90]/12">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-[52px] lg:h-14 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-[52px] lg:h-14 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: In-App Back/Forward + Brand + Quick Room Code */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
             <AppBackForwardControls />
 
             <button
@@ -336,17 +338,17 @@ export function RoomDashboardPage() {
               aria-label="SHAREX"
               className="shrink-0"
             >
-              <SharexLogo compact />
+              <SharexLogo compact hideWordmarkOnMobile />
             </button>
 
-            <span aria-hidden="true" className="h-4 w-px bg-[#324E90]/15 shrink-0" />
+            <span aria-hidden="true" className="hidden sm:block h-4 w-px bg-[#324E90]/15 shrink-0" />
 
             <button
               type="button"
               onClick={() => void handleCopyHeaderCode()}
               aria-label={`Copy room code ${formattedCode}`}
               data-testid="room-code-value"
-              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#FAFDF2] border border-[#324E90]/16 hover:border-[#324E90] inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#324E90] transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2 sm:px-2.5 py-1 rounded-lg bg-[#FAFDF2] border border-[#324E90]/16 hover:border-[#324E90] inline-flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-mono font-bold text-[#324E90] transition-colors whitespace-nowrap shrink-0"
             >
               <span>{formattedCode}</span>
               {copiedHeaderCode ? (
@@ -366,8 +368,8 @@ export function RoomDashboardPage() {
             </button>
           </div>
 
-          {/* Right: Quiet Status + Connect (Mobile) + Install (Desktop) + Settings */}
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {/* Right: Quiet Status + Connect (Mobile) + Install (Desktop) + Account + Settings */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <div className="hidden sm:flex items-center gap-2 text-xs mr-1">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -391,10 +393,10 @@ export function RoomDashboardPage() {
                 type="button"
                 onClick={() => setConnectModalOpen(true)}
                 aria-label="Connect device or show QR code"
-                className="relative min-h-[38px] px-2.5 rounded-xl bg-[#FAFDF2] border border-[#324E90]/18 text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
+                className="relative min-h-[38px] min-w-[38px] px-2 sm:px-2.5 rounded-xl bg-[#FAFDF2] border border-[#324E90]/18 text-[#1B2D5B] hover:border-[#324E90] inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap"
               >
                 <QrCode className="w-4 h-4 text-[#324E90]" />
-                <span>Pair</span>
+                <span className="hidden sm:inline">Pair</span>
                 {deviceBadgeCount > 0 && (
                   <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#CFD661] text-[#1B2D5B] font-mono text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {deviceBadgeCount}
@@ -406,6 +408,8 @@ export function RoomDashboardPage() {
             <div className="hidden md:block shrink-0">
               <PWAInstallButton variant="header" label="Install App" />
             </div>
+
+            <AccountHeaderControl compact />
 
             <button
               type="button"
@@ -559,8 +563,9 @@ export function RoomDashboardPage() {
           {/* Spacious Single-Focus Main Workspace */}
           <div className="flex-1 min-w-0">
             {desktopTab === 'transfers' && (
-              <div className="space-y-8">
+              <div className="space-y-6">
                 <FileUploadZone />
+                <TransferQueuePanel />
                 <TransfersPanel onPreviewItem={(tx) => setPreviewItemId(tx.id)} />
               </div>
             )}
@@ -584,6 +589,7 @@ export function RoomDashboardPage() {
             {mobileTab === 'share' && (
               <div className="space-y-4">
                 <FileUploadZone />
+                <TransferQueuePanel />
 
                 {/* Clean 1-Tap Pairing Prompt (replaces giant stacked QR wall) */}
                 {remotePeers.length === 0 ? (
@@ -627,7 +633,8 @@ export function RoomDashboardPage() {
             {mobileTab === 'files' && <SharedFilesystemPanel />}
 
             {mobileTab === 'transfers' && (
-              <div className="space-y-6">
+              <div className="space-y-5">
+                <TransferQueuePanel />
                 <TransfersPanel onPreviewItem={(tx) => setPreviewItemId(tx.id)} />
                 <div className="pt-4 border-t border-[#324E90]/12">
                   <EncryptedNotesPanel compact />

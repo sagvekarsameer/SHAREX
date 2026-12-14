@@ -17,6 +17,7 @@ import { SharexLogo } from '../components/common/SharexLogo';
 import { HeroTransferVisual } from '../components/landing/HeroTransferVisual';
 import { QrScannerModal } from '../components/connection/QrScannerModal';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
+import { AccountHeaderControl } from '../components/auth/AccountHeaderControl';
 import { useSharex } from '../contexts/SharexContext';
 import { useAppNavigation } from '../contexts/AppNavigationContext';
 import { useGoogleAuth } from '../contexts/GoogleAuthContext';
@@ -113,9 +114,12 @@ export function LandingPage() {
             >
               <SharexLogo compact />
             </button>
-            <div className="flex items-center gap-2 text-xs font-medium text-[#4A628A] min-w-0">
-              <SelfDeviceIcon className="w-4 h-4 text-[#53A2C7] shrink-0" />
-              <span className="truncate max-w-[160px]">{settings.deviceName}</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="hidden sm:flex items-center gap-1.5 text-xs font-medium text-[#4A628A] min-w-0">
+                <SelfDeviceIcon className="w-4 h-4 text-[#53A2C7] shrink-0" />
+                <span className="truncate max-w-[140px]">{settings.deviceName}</span>
+              </div>
+              <AccountHeaderControl compact />
             </div>
           </div>
         </header>
@@ -295,7 +299,8 @@ export function LandingPage() {
             </button>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <AccountHeaderControl />
             <button
               type="button"
               disabled={creating}

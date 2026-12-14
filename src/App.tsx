@@ -5,6 +5,7 @@ import { Toaster } from 'sonner';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { SharexProvider } from './contexts/SharexContext';
 import { GoogleAuthProvider } from './contexts/GoogleAuthContext';
+import { UserSyncProvider } from './contexts/UserSyncContext';
 import { AppNavigationProvider } from './contexts/AppNavigationContext';
 import { store } from './store';
 import { LandingPage } from './pages/LandingPage';
@@ -20,7 +21,8 @@ export default function App() {
     <ErrorBoundary>
       <Provider store={store}>
         <GoogleAuthProvider>
-          <SharexProvider>
+          <UserSyncProvider>
+            <SharexProvider>
             <BrowserRouter>
               <AppNavigationProvider>
                 <Routes>
@@ -51,7 +53,8 @@ export default function App() {
                 },
               }}
             />
-          </SharexProvider>
+            </SharexProvider>
+          </UserSyncProvider>
         </GoogleAuthProvider>
       </Provider>
     </ErrorBoundary>

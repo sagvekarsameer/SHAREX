@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getServerBaseUrl } from '../socket/socketClient';
 
 export interface VaultStatusResponse {
   ok: boolean;
@@ -19,14 +20,19 @@ export interface VaultAuthActionResponse {
   retryAfterSec?: number;
 }
 
-const apiBaseUrl = (import.meta.env.VITE_SIGNALING_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
-
 const vaultHttp = axios.create({
-  baseURL: apiBaseUrl || undefined,
   timeout: 10_000,
   headers: {
-    'Content-Type': 'application/json',
+    Accept: 'application/json',
   },
+});
+
+vaultHttp.interceptors.request.use((config) => {
+  const base = getServerBaseUrl();
+  if (base) {
+    config.baseURL = base;
+  }
+  return config;
 });
 
 // Vault session token is kept strictly in JS memory (never localStorage or sessionStorage)

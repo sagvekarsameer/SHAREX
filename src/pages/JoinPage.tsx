@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import { SharexLogo } from '../components/common/SharexLogo';
+import { AccountHeaderControl } from '../components/auth/AccountHeaderControl';
 import { AppBackForwardControls } from '../contexts/AppNavigationContext';
 import { useSharex } from '../contexts/SharexContext';
 import { createClientLogger } from '../utils/logger';
@@ -86,14 +87,17 @@ export function JoinPage() {
             <AppBackForwardControls />
             <SharexLogo compact />
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="text-xs font-medium text-[#4A628A] hover:text-[#324E90] inline-flex items-center gap-1.5"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Home
-          </button>
+          <div className="flex items-center gap-2">
+            <AccountHeaderControl compact />
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="text-xs font-medium text-[#4A628A] hover:text-[#324E90] inline-flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Home
+            </button>
+          </div>
         </div>
 
         <h1 className="font-display text-xl font-semibold text-[#1B2D5B] mb-2">Join a SHAREX room</h1>

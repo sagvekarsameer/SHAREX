@@ -59,7 +59,7 @@ function logApiFailure(endpoint: string, err: unknown): void {
 export async function fetchIceConfig(): Promise<IceConfigResponse | null> {
   try {
     const { data } = await apiClient.get<IceConfigResponse>('/api/ice-config', {
-      headers: { 'Cache-Control': 'no-store' },
+      params: { _: Date.now() },
     });
     if (data && Array.isArray(data.iceServers)) {
       return {

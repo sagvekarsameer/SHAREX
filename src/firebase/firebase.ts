@@ -81,6 +81,21 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized in Firebase Auth yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains (project ${firebaseConfig.projectId}).`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Google Sign-In pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Google Sign-In window was closed before completing sign-in.');
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }
