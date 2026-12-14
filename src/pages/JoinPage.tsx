@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import { SharexLogo } from '../components/common/SharexLogo';
+import { AppBackForwardControls } from '../contexts/AppNavigationContext';
 import { useSharex } from '../contexts/SharexContext';
 import { createClientLogger } from '../utils/logger';
 import { formatRoomCode, isValidRoomCode } from '../utils/protocol';
+import { getRoomRoute } from '../utils/routeHistory';
 
 const log = createClientLogger('join');
 
@@ -39,7 +41,7 @@ export function JoinPage() {
     void joinRoom({ roomCode: routeCode, joinToken: token, expectedHostFingerprint: fp })
       .then((res) => {
         if (cancelled) return;
-        navigate(`/room/${res.status === 'joined' ? res.room.code : res.roomCode}`, {
+        navigate(getRoomRoute(res.status === 'joined' ? res.room.code : res.roomCode, 'transfers'), {
           replace: true,
         });
       })
@@ -67,9 +69,7 @@ export function JoinPage() {
     setJoining(true);
     try {
       const res = await joinRoom({ roomCode: codeInput });
-      navigate(`/room/${res.status === 'joined' ? res.room.code : res.roomCode}`, {
-        replace: true,
-      });
+      navigate(getRoomRoute(res.status === 'joined' ? res.room.code : res.roomCode, 'transfers'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not join room.';
       log.warn('Manual room join failed', { message: msg });
@@ -81,8 +81,11 @@ export function JoinPage() {
   return (
     <div className="min-h-dvh bg-[#FBFDD8] text-[#1B2D5B] flex flex-col items-center justify-center p-5">
       <div className="w-full max-w-md bg-white border border-[#324E90]/20 rounded-2xl p-6 sm:p-8 shadow-sm">
-        <div className="flex items-center justify-between mb-6">
-          <SharexLogo compact />
+        <div className="flex items-center justify-between mb-6 gap-2">
+          <div className="flex items-center gap-2">
+            <AppBackForwardControls />
+            <SharexLogo compact />
+          </div>
           <button
             type="button"
             onClick={() => navigate('/')}

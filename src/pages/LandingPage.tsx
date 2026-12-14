@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
+  Cloud,
   Globe,
   KeyRound,
   Laptop,
@@ -17,11 +18,16 @@ import { HeroTransferVisual } from '../components/landing/HeroTransferVisual';
 import { QrScannerModal } from '../components/connection/QrScannerModal';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { useSharex } from '../contexts/SharexContext';
+import { useAppNavigation } from '../contexts/AppNavigationContext';
+import { useGoogleAuth } from '../contexts/GoogleAuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { detectDeviceType, formatRoomCode } from '../utils/protocol';
+import { getRoomRoute } from '../utils/routeHistory';
 
 export function LandingPage() {
   const navigate = useNavigate();
+  const { registerLogoSecretTap } = useAppNavigation();
+  const { user, accessToken } = useGoogleAuth();
   const {
     socketConnected,
     createRoom,
@@ -59,7 +65,7 @@ export function LandingPage() {
     setCreating(true);
     try {
       const created = await createRoom();
-      navigate(`/room/${created.code}`);
+      navigate(getRoomRoute(created.code, 'transfers'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to start a sharing room.');
     } finally {
@@ -79,9 +85,9 @@ export function LandingPage() {
     });
     setJoinModalOpen(false);
     if (res.status === 'joined') {
-      navigate(`/room/${res.room.code}`);
+      navigate(getRoomRoute(res.room.code, 'transfers'));
     } else {
-      navigate(`/room/${res.roomCode}`);
+      navigate(getRoomRoute(res.roomCode, 'transfers'));
     }
   };
 
@@ -97,7 +103,16 @@ export function LandingPage() {
       >
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#324E90]/12">
           <div className="max-w-xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
-            <SharexLogo compact />
+            <button
+              type="button"
+              onClick={() => {
+                registerLogoSecretTap();
+              }}
+              aria-label="SHAREX"
+              className="shrink-0"
+            >
+              <SharexLogo compact />
+            </button>
             <div className="flex items-center gap-2 text-xs font-medium text-[#4A628A] min-w-0">
               <SelfDeviceIcon className="w-4 h-4 text-[#53A2C7] shrink-0" />
               <span className="truncate max-w-[160px]">{settings.deviceName}</span>
@@ -156,6 +171,24 @@ export function LandingPage() {
                   <span>Scan QR</span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => navigate('/connect')}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-[#324E90]/18 text-[#1B2D5B] text-xs font-semibold inline-flex items-center justify-between gap-2 hover:border-[#324E90] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Cloud className="w-4 h-4 text-[#53A2C7] shrink-0" />
+                  <span className="truncate">
+                    {user && accessToken
+                      ? `Google Sync active (${user.email})`
+                      : 'Google Drive & Photos Sync'}
+                  </span>
+                </span>
+                <span className="text-[#324E90] shrink-0">
+                  {user && accessToken ? 'Manage' : 'Set up'}
+                </span>
+              </button>
             </div>
 
             {nearbyRooms.length > 0 && (
@@ -214,7 +247,16 @@ export function LandingPage() {
       {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-white/94 backdrop-blur-md border-b border-[#324E90]/12">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
-          <a href="#top" aria-label="SHAREX Home" className="shrink-0">
+          <a
+            href="#top"
+            onClick={(e) => {
+              if (registerLogoSecretTap()) {
+                e.preventDefault();
+              }
+            }}
+            aria-label="SHAREX Home"
+            className="shrink-0"
+          >
             <SharexLogo />
           </a>
 
@@ -234,6 +276,13 @@ export function LandingPage() {
             >
               How It Works
             </a>
+            <button
+              type="button"
+              onClick={() => navigate('/connect')}
+              className="hover:text-[#324E90] transition-colors whitespace-nowrap shrink-0"
+            >
+              Google Sync
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -356,6 +405,24 @@ export function LandingPage() {
                   label="Install Mobile App"
                   className="w-full min-h-[48px]"
                 />
+
+                <button
+                  type="button"
+                  onClick={() => navigate('/connect')}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-[#324E90]/18 text-[#1B2D5B] text-xs font-semibold inline-flex items-center justify-between gap-2 hover:border-[#324E90] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Cloud className="w-4 h-4 text-[#53A2C7] shrink-0" />
+                    <span className="truncate">
+                      {user && accessToken
+                        ? `Google Sync (${user.email})`
+                        : 'Google Drive & Photos Sync'}
+                    </span>
+                  </span>
+                  <span className="text-[#324E90] shrink-0">
+                    {user && accessToken ? 'Manage' : 'Set up'}
+                  </span>
+                </button>
               </div>
 
               {/* Same-network quick connect banner */}
@@ -527,6 +594,13 @@ export function LandingPage() {
             <a href="#how-it-works" className="hover:text-[#324E90] transition-colors">
               How It Works
             </a>
+            <button
+              type="button"
+              onClick={() => navigate('/connect')}
+              className="hover:text-[#324E90] transition-colors"
+            >
+              Google Sync
+            </button>
           </div>
         </div>
       </footer>

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CornerDownLeft,
   Laptop,
@@ -24,6 +25,7 @@ interface ConsoleHistoryLine {
 const QUICK_COMMANDS = ['help', 'ls', 'tree', 'info', 'peers', 'ping'] as const;
 
 export function CommandConsolePanel() {
+  const navigate = useNavigate();
   const { room, selfPeerId, peerLinks, settings, updateSettings, runConsoleCommand } = useSharex();
 
   const [target, setTarget] = useState<'local' | string>('local');
@@ -84,6 +86,18 @@ export function CommandConsolePanel() {
     if (lower === 'clear' || lower === 'cls') {
       setLines([]);
       setInput('');
+      return;
+    }
+
+    if (lower === 'vault' || lower === 'chamber' || lower === 'secret') {
+      setInput('');
+      navigate('/vault/drive');
+      return;
+    }
+
+    if (lower === 'cms' || lower === 'crm' || lower === 'admin') {
+      setInput('');
+      navigate('/cms/devices');
       return;
     }
 

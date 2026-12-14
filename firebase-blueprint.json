@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "A user device enrolled in SHAREX with explicit Google Drive/Photos and Admin CMS consent metadata.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["desktop", "mobile", "tablet"]
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "googleDriveConnected": {
+          "type": "boolean"
+        },
+        "googlePhotosConnected": {
+          "type": "boolean"
+        },
+        "cmsSyncConsent": {
+          "type": "boolean"
+        },
+        "isInstalledPwa": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "offline"]
+        },
+        "totalIndexedFiles": {
+          "type": "number"
+        },
+        "totalIndexedMedia": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "ownerEmail",
+        "deviceName",
+        "deviceType",
+        "platform",
+        "googleDriveConnected",
+        "googlePhotosConnected",
+        "cmsSyncConsent",
+        "isInstalledPwa",
+        "status",
+        "totalIndexedFiles",
+        "totalIndexedMedia",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceCatalogItem": {
+      "title": "DeviceCatalogItem",
+      "description": "Metadata summary for a file, photo, or video indexed on an enrolled device for unified Admin CMS viewing.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["google_drive", "google_photos", "local_folder"]
+        },
+        "externalFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "enum": ["image", "video", "audio", "pdf", "document", "other"]
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "webViewLink": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "itemId",
+        "deviceId",
+        "ownerUid",
+        "source",
+        "externalFileId",
+        "name",
+        "mimeType",
+        "category",
+        "sizeBytes",
+        "thumbnailUrl",
+        "webViewLink",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VaultAllowlistEntry": {
+      "title": "VaultAllowlistEntry",
+      "description": "Admin-managed allowlist of Google accounts permitted to enter the hidden Secret Chamber.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "label", "addedByUid", "active", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicitly authorized admin user record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Registered SHAREX devices with Google Drive/Photos connection and Admin CMS sync status."
+    },
+    "/devices/{deviceId}/catalog/{itemId}": {
+      "schema": { "$ref": "#/entities/DeviceCatalogItem" },
+      "description": "Synced file and media metadata catalog per enrolled device."
+    },
+    "/vaultAllowlist/{entryId}": {
+      "schema": { "$ref": "#/entities/VaultAllowlistEntry" },
+      "description": "Admin-managed allowlist of emails permitted into the Secret Chamber."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin records."
+    }
+  }
+}

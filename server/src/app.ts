@@ -1,8 +1,10 @@
 import http from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Server as SocketIOServer } from 'socket.io';
+import { z } from 'zod';
 import { getServerConfig } from './config/env';
 import { RoomManager, hashNetworkAddress } from './services/roomManager';
+import { VaultAuthService } from './services/vaultAuth';
 import { attachSignalingHandlers } from './sockets/signalingHandler';
 import { initRedisBackend } from './services/redisStore';
 import { createServerLogger } from './utils/logger';
@@ -73,7 +75,7 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       } else {
         corsLog.warn('Blocked HTTP request from disallowed origin', {
           origin,
@@ -117,6 +119,8 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     joinRateLimitWindowMs: config.joinRateLimitWindowMs,
     joinRateLimitMaxAttempts: config.joinRateLimitMaxAttempts,
   });
+
+  const vaultAuth = new VaultAuthService();
 
   const io = new SocketIOServer(httpServer, {
     path: '/socket.io',
@@ -198,6 +202,104 @@ export async function createSharexServer(options: CreateSharexServerOptions = {}
     } catch (err) {
       next(err);
     }
+  });
+
+  // Secret Chamber & Admin CMS Server-Verified Passcode Gate (/api/vault/*)
+  const extractBearer = (req: Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+    return authHeader.slice(7).trim() || null;
+  };
+
+  const getClientNetHash = (req: Request): string => {
+    const rawIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.ip) || '127.0.0.1';
+    return hashNetworkAddress(rawIp);
+  };
+
+  const VaultPasscodeSchema = z.object({
+    passcode: z.string().min(1).max(128),
+  });
+
+  const VaultRotateSchema = z.object({
+    currentPasscode: z.string().min(1).max(128),
+    newPasscode: z.string().min(6).max(128),
+  });
+
+  app.get('/api/vault/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const netHash = getClientNetHash(req);
+    const status = vaultAuth.getStatus(netHash);
+    const token = extractBearer(req);
+    const verified = vaultAuth.verifyToken(token);
+    res.json({
+      ok: true,
+      ...status,
+      authenticated: verified.valid,
+      expiresAt: verified.expiresAt ?? null,
+    });
+  });
+
+  app.post('/api/vault/setup', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const parsed = VaultPasscodeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Enter a passcode between 6 and 128 characters.' });
+      return;
+    }
+    const result = vaultAuth.claimPasscode(parsed.data.passcode);
+    if (!result.ok) {
+      res.status(result.code === 'ALREADY_CONFIGURED' ? 409 : 400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/vault/unlock', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const parsed = VaultPasscodeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'Passcode is required.' });
+      return;
+    }
+    const netHash = getClientNetHash(req);
+    const result = vaultAuth.unlock(parsed.data.passcode, netHash);
+    if (!result.ok) {
+      const codeStatus =
+        result.code === 'LOCKED_OUT' ? 429 : result.code === 'NOT_CONFIGURED' ? 400 : 401;
+      res.status(codeStatus).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/vault/lock', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    vaultAuth.revokeToken(extractBearer(req));
+    res.json({ ok: true });
+  });
+
+  app.post('/api/vault/rotate', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = extractBearer(req);
+    if (!vaultAuth.verifyToken(token).valid) {
+      res.status(401).json({ ok: false, message: 'Unlock the Secret Chamber before changing the passcode.' });
+      return;
+    }
+    const parsed = VaultRotateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, message: 'New passcode must be at least 6 characters.' });
+      return;
+    }
+    const result = vaultAuth.rotatePasscode(parsed.data.currentPasscode, parsed.data.newPasscode);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    vaultAuth.revokeToken(token);
+    res.json(result);
   });
 
   if (options.standalone) {

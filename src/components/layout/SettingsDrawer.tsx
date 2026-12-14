@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
+  Cloud,
+  Database,
   Eye,
   EyeOff,
   Laptop,
+  LayoutGrid,
   LogOut,
   Power,
   ShieldCheck,
@@ -15,9 +19,13 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { useSharex } from '../../contexts/SharexContext';
+import { useGoogleAuth } from '../../contexts/GoogleAuthContext';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { mediaCache, type CacheStats } from '../../utils/mediaCache';
+import { formatBytes } from '../../utils/protocol';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -42,15 +50,34 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
     leaveRoom,
   } = useSharex();
 
+  const navigate = useNavigate();
+  const { user, accessToken, isAdmin } = useGoogleAuth();
   const { isInstalled } = usePWAInstall();
   const [nameDraft, setNameDraft] = useState(settings.deviceName);
   const [savingName, setSavingName] = useState(false);
   const [revealKeys, setRevealKeys] = useState(false);
+  const [cacheStats, setCacheStats] = useState<CacheStats>(() => mediaCache.getStats());
+  const [clearingCache, setClearingCache] = useState(false);
 
   useEffect(() => {
     setNameDraft(settings.deviceName);
-    if (!open) setRevealKeys(false);
+    if (!open) {
+      setRevealKeys(false);
+    } else {
+      void mediaCache.refreshPersistentStats().then(setCacheStats);
+    }
   }, [settings.deviceName, open]);
+
+  const handleClearMediaCache = async () => {
+    setClearingCache(true);
+    try {
+      await mediaCache.clearAll();
+      setCacheStats(mediaCache.getStats());
+      toast.success('Local media cache cleared');
+    } finally {
+      setClearingCache(false);
+    }
+  };
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,6 +333,76 @@ export function SettingsDrawer({ open, onClose, onSessionEnded }: SettingsDrawer
                     className="mt-1 h-5 w-5 accent-[#324E90] rounded cursor-pointer shrink-0"
                   />
                 </label>
+              </div>
+
+              {/* Google Account & Media Cache */}
+              <div className="space-y-3 pt-5 border-t border-[#324E90]/15">
+                <h3 className="text-xs font-semibold text-[#4A628A]">
+                  Google Sync &amp; Local Cache
+                </h3>
+
+                <div className="rounded-xl bg-[#FBFDD8]/65 border border-[#324E90]/18 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Cloud className="w-4 h-4 text-[#53A2C7] shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1B2D5B] truncate">
+                          {user?.email || 'Not connected'}
+                        </p>
+                        <p className="text-[11px] text-[#4A628A]">
+                          {user && accessToken
+                            ? 'Drive & Photos read-only active'
+                            : 'Connect for Drive & Photos sync'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate('/connect');
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-white border border-[#324E90]/20 text-xs font-semibold text-[#324E90] hover:border-[#324E90] shrink-0"
+                    >
+                      {user ? 'Manage' : 'Connect'}
+                    </button>
+                  </div>
+
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate('/cms/devices');
+                      }}
+                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#324E90] text-[#FBFDD8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#263D73]"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 text-[#CFD661]" />
+                      <span>Open Admin Device CMS</span>
+                    </button>
+                  )}
+
+                  <div className="pt-2.5 border-t border-[#324E90]/12 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 text-xs text-[#4A628A]">
+                      <Database className="w-3.5 h-3.5 text-[#53A2C7] shrink-0" />
+                      <span className="truncate">
+                        Cached:{' '}
+                        <strong className="font-mono text-[#1B2D5B]">
+                          {formatBytes(cacheStats.memoryBytes + cacheStats.persistentBytes)}
+                        </strong>{' '}
+                        ({cacheStats.memoryEntries + cacheStats.persistentEntries} items)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={clearingCache}
+                      onClick={() => void handleClearMediaCache()}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-white border border-[#324E90]/20 text-[11px] font-semibold text-[#1B2D5B] hover:border-[#324E90] disabled:opacity-50 shrink-0"
+                    >
+                      {clearingCache ? 'Clearing...' : 'Clear Cache'}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* End-to-End Encryption Status (keys & codes hidden by default) */}

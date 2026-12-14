@@ -29,10 +29,11 @@ import { MediaPreviewModal } from '../components/preview/MediaPreviewModal';
 import { SettingsDrawer } from '../components/layout/SettingsDrawer';
 import { PWAInstallButton } from '../components/pwa/PWAInstallButton';
 import { useSharex } from '../contexts/SharexContext';
+import { AppBackForwardControls, useAppNavigation } from '../contexts/AppNavigationContext';
 import type { TransferItem } from '../types/sharex';
 import { formatRoomCode, isValidRoomCode, normalizeRoomCode } from '../utils/protocol';
+import { getRoomRoute, parseRoomTab, type RoomTabId } from '../utils/routeHistory';
 
-type DesktopWorkspaceTab = 'transfers' | 'files' | 'console';
 type MobileTab = 'share' | 'files' | 'transfers' | 'console';
 
 function useIsDesktop(): boolean {
@@ -53,9 +54,10 @@ function useIsDesktop(): boolean {
 }
 
 export function RoomDashboardPage() {
-  const { code: routeCode } = useParams<{ code: string }>();
+  const { code: routeCode, tab: routeTab } = useParams<{ code: string; tab?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { registerLogoSecretTap } = useAppNavigation();
   const isDesktop = useIsDesktop();
 
   const {
@@ -80,10 +82,18 @@ export function RoomDashboardPage() {
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
-  const [desktopTab, setDesktopTab] = useState<DesktopWorkspaceTab>('transfers');
-  const [mobileTab, setMobileTab] = useState<MobileTab>('share');
   const [copiedHeaderCode, setCopiedHeaderCode] = useState(false);
   const [sidebarQrUrl, setSidebarQrUrl] = useState<string | null>(null);
+
+  const desktopTab: RoomTabId = parseRoomTab(routeTab);
+  const mobileTab: MobileTab =
+    desktopTab === 'files'
+      ? 'files'
+      : desktopTab === 'console'
+      ? 'console'
+      : searchParams.get('view') === 'transfers'
+      ? 'transfers'
+      : 'share';
 
   const normalizedRouteCode = routeCode ? normalizeRoomCode(routeCode) : '';
   const shareUrl = getShareUrl();
@@ -221,9 +231,8 @@ export function RoomDashboardPage() {
       expectedHostFingerprint: params.hostFingerprint,
     });
     setScannerOpen(false);
-    navigate(`/room/${res.status === 'joined' ? res.room.code : res.roomCode}`, {
-      replace: true,
-    });
+    const nextCode = res.status === 'joined' ? res.room.code : res.roomCode;
+    navigate(getRoomRoute(nextCode, 'transfers'));
   };
 
   // Waiting for Host Approval State
@@ -286,7 +295,7 @@ export function RoomDashboardPage() {
                   type="button"
                   onClick={async () => {
                     const created = await createRoom();
-                    navigate(`/room/${created.code}`, { replace: true });
+                    navigate(getRoomRoute(created.code, 'transfers'));
                   }}
                   className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#324E90] text-[#FBFDD8] font-semibold text-sm hover:bg-[#263D73]"
                 >
@@ -315,12 +324,16 @@ export function RoomDashboardPage() {
       {/* Clean Minimal Sticky Top Bar (52px mobile / 56px desktop) */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#324E90]/12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-[52px] lg:h-14 flex items-center justify-between gap-3">
-          {/* Left: Brand + Quick Room Code */}
-          <div className="flex items-center gap-3 min-w-0">
+          {/* Left: In-App Back/Forward + Brand + Quick Room Code */}
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <AppBackForwardControls />
+
             <button
               type="button"
-              onClick={() => navigate('/')}
-              aria-label="SHAREX Home"
+              onClick={() => {
+                registerLogoSecretTap();
+              }}
+              aria-label="SHAREX"
               className="shrink-0"
             >
               <SharexLogo compact />
@@ -453,7 +466,7 @@ export function RoomDashboardPage() {
                     role="tab"
                     type="button"
                     aria-selected={active}
-                    onClick={() => setDesktopTab(tab.id)}
+                    onClick={() => navigate(getRoomRoute(room.code, tab.id))}
                     className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-[#324E90] text-[#FBFDD8]'
@@ -658,7 +671,15 @@ export function RoomDashboardPage() {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setMobileTab(tab.id)}
+                    onClick={() => {
+                      if (tab.id === 'share') {
+                        navigate(getRoomRoute(room.code, 'transfers'));
+                      } else if (tab.id === 'transfers') {
+                        navigate(`${getRoomRoute(room.code, 'transfers')}?view=transfers`);
+                      } else {
+                        navigate(getRoomRoute(room.code, tab.id));
+                      }
+                    }}
                     aria-current={active ? 'page' : undefined}
                     className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] transition-colors ${
                       active ? 'text-[#324E90]' : 'text-[#4A628A]'

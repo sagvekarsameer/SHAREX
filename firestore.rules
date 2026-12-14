@@ -1,0 +1,249 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'sagvekarsameer2025@gmail.com' ||
+        request.auth.token.email == 'sagvekarsameer03@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprint: DeviceRecord
+    function isValidDevice(data, expectedDeviceId) {
+      return data.keys().hasAll([
+        'deviceId', 'ownerUid', 'ownerEmail', 'deviceName', 'deviceType', 'platform',
+        'googleDriveConnected', 'googlePhotosConnected', 'cmsSyncConsent', 'isInstalledPwa',
+        'status', 'totalIndexedFiles', 'totalIndexedMedia', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'deviceId', 'ownerUid', 'ownerEmail', 'deviceName', 'deviceType', 'platform',
+        'googleDriveConnected', 'googlePhotosConnected', 'cmsSyncConsent', 'isInstalledPwa',
+        'status', 'totalIndexedFiles', 'totalIndexedMedia', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.deviceId) &&
+      data.deviceId == expectedDeviceId &&
+      isValidId(data.ownerUid) &&
+      data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 180 &&
+      data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 64 &&
+      data.deviceType in ['desktop', 'mobile', 'tablet'] &&
+      data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 64 &&
+      data.googleDriveConnected is bool &&
+      data.googlePhotosConnected is bool &&
+      data.cmsSyncConsent is bool &&
+      data.isInstalledPwa is bool &&
+      data.status in ['online', 'offline'] &&
+      data.totalIndexedFiles is number && data.totalIndexedFiles >= 0 && data.totalIndexedFiles <= 1000000 &&
+      data.totalIndexedMedia is number && data.totalIndexedMedia >= 0 && data.totalIndexedMedia <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DeviceCatalogItem
+    function isValidCatalogItem(data, expectedDeviceId, expectedItemId) {
+      return data.keys().hasAll([
+        'itemId', 'deviceId', 'ownerUid', 'source', 'externalFileId', 'name',
+        'mimeType', 'category', 'sizeBytes', 'thumbnailUrl', 'webViewLink',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'itemId', 'deviceId', 'ownerUid', 'source', 'externalFileId', 'name',
+        'mimeType', 'category', 'sizeBytes', 'thumbnailUrl', 'webViewLink',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.itemId) &&
+      data.itemId == expectedItemId &&
+      isValidId(data.deviceId) &&
+      data.deviceId == expectedDeviceId &&
+      isValidId(data.ownerUid) &&
+      data.source in ['google_drive', 'google_photos', 'local_folder'] &&
+      data.externalFileId is string && data.externalFileId.size() >= 1 && data.externalFileId.size() <= 256 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 260 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 128 &&
+      data.category in ['image', 'video', 'audio', 'pdf', 'document', 'other'] &&
+      data.sizeBytes is number && data.sizeBytes >= 0 &&
+      data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1024 &&
+      data.webViewLink is string && data.webViewLink.size() <= 1024 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: VaultAllowlistEntry
+    function isValidAllowlistEntry(data) {
+      return data.keys().hasAll(['email', 'label', 'addedByUid', 'active', 'createdAt', 'updatedAt']) &&
+      data.keys().hasOnly(['email', 'label', 'addedByUid', 'active', 'createdAt', 'updatedAt']) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+      data.label is string && data.label.size() >= 1 && data.label.size() <= 64 &&
+      isValidId(data.addedByUid) &&
+      data.active is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Admin registry (read-only for verified self-check, no client writes)
+    match /admins/{uid} {
+      allow get: if isVerifiedEmail() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Enrolled SHAREX Devices (PII isolated to owner or verified Admin)
+    match /devices/{deviceId} {
+      allow get: if isVerifiedEmail() && isValidId(deviceId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isVerifiedEmail() && (
+        resource.data.ownerUid == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isVerifiedEmail() &&
+        isValidId(deviceId) &&
+        isValidDevice(incoming(), deviceId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedEmail() &&
+        isValidId(deviceId) &&
+        isValidDevice(incoming(), deviceId) &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceName', 'status', 'cmsSyncConsent', 'googleDriveConnected',
+            'googlePhotosConnected', 'totalIndexedFiles', 'totalIndexedMedia', 'updatedAt'
+          ])) ||
+          (existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceName', 'deviceType', 'platform', 'googleDriveConnected',
+              'googlePhotosConnected', 'cmsSyncConsent', 'isInstalledPwa',
+              'status', 'totalIndexedFiles', 'totalIndexedMedia', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedEmail() && isValidId(deviceId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+
+      // Master Gate Subcollection: Synced Device File/Media Catalog
+      match /catalog/{itemId} {
+        function parentDevice() {
+          return get(/databases/$(database)/documents/devices/$(deviceId));
+        }
+
+        allow get: if isVerifiedEmail() && isValidId(deviceId) && isValidId(itemId) && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+            parentDevice().data.ownerUid == request.auth.uid
+          )
+        );
+
+        allow list: if isVerifiedEmail() && isValidId(deviceId) && (
+          isAdmin() || (
+            resource.data.ownerUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+            parentDevice().data.ownerUid == request.auth.uid
+          )
+        );
+
+        allow create: if isVerifiedEmail() &&
+          isValidId(deviceId) &&
+          isValidId(itemId) &&
+          isValidCatalogItem(incoming(), deviceId, itemId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+          parentDevice().data.ownerUid == request.auth.uid;
+
+        allow update: if isVerifiedEmail() &&
+          isValidId(deviceId) &&
+          isValidId(itemId) &&
+          isValidCatalogItem(incoming(), deviceId, itemId) &&
+          incoming().itemId == existing().itemId &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/devices/$(deviceId)) && (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'mimeType', 'category', 'sizeBytes', 'thumbnailUrl', 'webViewLink', 'updatedAt'
+            ])) ||
+            (parentDevice().data.ownerUid == request.auth.uid &&
+              existing().ownerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'mimeType', 'category', 'sizeBytes', 'thumbnailUrl', 'webViewLink', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedEmail() && isValidId(deviceId) && isValidId(itemId) && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+            parentDevice().data.ownerUid == request.auth.uid
+          )
+        );
+      }
+    }
+
+    // Secret Chamber Allowlist (Admin-managed)
+    match /vaultAllowlist/{entryId} {
+      allow get: if isVerifiedEmail() && isValidId(entryId) && (
+        isAdmin() || existing().email == request.auth.token.email
+      );
+
+      allow list: if isVerifiedEmail() && (
+        isAdmin() || resource.data.email == request.auth.token.email
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidAllowlistEntry(incoming()) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidAllowlistEntry(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().addedByUid == existing().addedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'active', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+  }
+}
