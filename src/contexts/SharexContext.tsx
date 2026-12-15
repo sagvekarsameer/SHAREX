@@ -169,7 +169,10 @@ export interface SharexContextValue {
   settings: SharexSettings;
   hasTurnConfigured: boolean;
   wakeLockActive: boolean;
-  createRoom: () => Promise<RoomSnapshot>;
+  createRoom: (options?: {
+    requireApproval?: boolean;
+    discoverableOnNetwork?: boolean;
+  }) => Promise<RoomSnapshot>;
   joinRoom: (params: {
     roomCode: string;
     joinToken?: string;
@@ -693,40 +696,47 @@ export function SharexProvider({ children }: { children: React.ReactNode }) {
     };
   }, [cleanupRoomState, dispatch]);
 
-  const createRoom = useCallback(async (): Promise<RoomSnapshot> => {
-    const id = await ensureIdentityReady();
-    const socket = getSocket();
-    if (!socket.connected) {
-      socket.connect();
-    }
+  const createRoom = useCallback(
+    async (options?: {
+      requireApproval?: boolean;
+      discoverableOnNetwork?: boolean;
+    }): Promise<RoomSnapshot> => {
+      const id = await ensureIdentityReady();
+      const socket = getSocket();
+      if (!socket.connected) {
+        socket.connect();
+      }
 
-    cleanupRoomState();
-    const res = await emitWithAck<{
-      ok: boolean;
-      room?: RoomSnapshot;
-      selfPeerId?: string;
-      message?: string;
-    }>(socket, 'room:create', {
-      deviceId,
-      deviceName: settingsRef.current.deviceName,
-      deviceType: detectDeviceType(),
-      publicKeyJwk: id.publicKeyJwk,
-      publicKeyFingerprint: id.fingerprint,
-      requireApproval: settingsRef.current.requireHostApproval,
-      discoverableOnNetwork: settingsRef.current.discoverableOnNetwork,
-      trustedDeviceIds: trustedDevicesRef.current.map((d) => d.deviceId),
-    });
+      cleanupRoomState();
+      const res = await emitWithAck<{
+        ok: boolean;
+        room?: RoomSnapshot;
+        selfPeerId?: string;
+        message?: string;
+      }>(socket, 'room:create', {
+        deviceId,
+        deviceName: settingsRef.current.deviceName,
+        deviceType: detectDeviceType(),
+        publicKeyJwk: id.publicKeyJwk,
+        publicKeyFingerprint: id.fingerprint,
+        requireApproval: options?.requireApproval ?? settingsRef.current.requireHostApproval,
+        discoverableOnNetwork:
+          options?.discoverableOnNetwork ?? settingsRef.current.discoverableOnNetwork,
+        trustedDeviceIds: trustedDevicesRef.current.map((d) => d.deviceId),
+      });
 
-    if (!res.ok || !res.room || !res.selfPeerId) {
-      roomLog.warn('Room creation failed', { message: res.message });
-      throw new Error(res.message || 'Could not create transfer room.');
-    }
+      if (!res.ok || !res.room || !res.selfPeerId) {
+        roomLog.warn('Room creation failed', { message: res.message });
+        throw new Error(res.message || 'Could not create transfer room.');
+      }
 
-    roomLog.info('Room created', { roomCode: res.room.code, selfPeerId: res.selfPeerId });
-    dispatch(setSelfPeerIdAction(res.selfPeerId));
-    dispatch(setRoomAction(res.room));
-    return res.room;
-  }, [deviceId, ensureIdentityReady, cleanupRoomState, dispatch]);
+      roomLog.info('Room created', { roomCode: res.room.code, selfPeerId: res.selfPeerId });
+      dispatch(setSelfPeerIdAction(res.selfPeerId));
+      dispatch(setRoomAction(res.room));
+      return res.room;
+    },
+    [deviceId, ensureIdentityReady, cleanupRoomState, dispatch]
+  );
 
   const joinRoom = useCallback(
     async (params: {

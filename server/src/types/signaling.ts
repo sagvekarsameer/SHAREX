@@ -98,6 +98,32 @@ export const RelayCiphertextPayloadSchema = z.object({
   data: z.union([z.string().max(262144), z.instanceof(Uint8Array), z.instanceof(ArrayBuffer)]),
 });
 
+export const EasyShareAnnounceSchema = z.object({
+  deviceId: DeviceIdSchema,
+  tabInstanceId: z.string().trim().min(6).max(64).optional(),
+  deviceName: DeviceNameSchema,
+  deviceType: DeviceTypeSchema,
+  visible: z.boolean().optional().default(true),
+  waveGroup: z.string().max(12).nullable().optional(),
+});
+
+export const EasyShareFileSummarySchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  size: z.number().nonnegative().max(100 * 1024 * 1024 * 1024),
+  mimeType: z.string().max(160).default('application/octet-stream'),
+});
+
+export const EasyShareSendRequestSchema = z.object({
+  targetSocketId: z.string().min(1).max(100),
+  roomCode: RoomCodeSchema,
+  joinToken: z.string().min(4).max(128),
+  files: z.array(EasyShareFileSummarySchema).min(1).max(50),
+});
+
+export const EasyShareRequestActionSchema = z.object({
+  requestId: z.string().min(4).max(80),
+});
+
 export interface PeerInfo {
   id: string;
   deviceId: string;

@@ -1,6 +1,9 @@
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import {
   CreateRoomPayloadSchema,
+  EasyShareAnnounceSchema,
+  EasyShareRequestActionSchema,
+  EasyShareSendRequestSchema,
   JoinRoomPayloadSchema,
   PeerActionPayloadSchema,
   RelayCiphertextPayloadSchema,
@@ -10,6 +13,7 @@ import {
   SignalOfferPayloadSchema,
   UpdateTrustedPayloadSchema,
 } from '../types/signaling';
+import { EasyShareManager } from '../services/easyShareManager';
 import { RoomManager, hashNetworkAddress, normalizeRoomCode } from '../services/roomManager';
 import type { RedisBackendLayer } from '../services/redisStore';
 import { createServerLogger } from '../utils/logger';
@@ -38,6 +42,18 @@ export function attachSignalingHandlers(
   roomManager: RoomManager,
   redisBackend?: RedisBackendLayer
 ): () => void {
+  const easyShareManager = new EasyShareManager();
+
+  const broadcastEasyShareUpdates = (socketIds: string[]) => {
+    for (const targetId of socketIds) {
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (!targetSocket) continue;
+      targetSocket.emit('easy:peers-updated', {
+        peers: easyShareManager.getNearbyPeersFor(targetId),
+      });
+    }
+  };
+
   // Periodic expiration sweep every 30s
   const sweepTimer = setInterval(() => {
     const expired = roomManager.sweepExpiredRooms();
@@ -55,6 +71,17 @@ export function attachSignalingHandlers(
         const s = io.sockets.sockets.get(peerId);
         s?.leave(item.code);
       }
+    }
+
+    const expiredEasyRequests = easyShareManager.sweepExpiredRequests();
+    for (const req of expiredEasyRequests) {
+      io.to(req.fromSocketId).emit('easy:request-expired', {
+        requestId: req.requestId,
+        message: 'Easy Share request timed out without a response.',
+      });
+      io.to(req.targetSocketId).emit('easy:request-cancelled', {
+        requestId: req.requestId,
+      });
     }
   }, 30_000);
 
@@ -98,9 +125,169 @@ export function attachSignalingHandlers(
       }
     };
 
+    const handleEasyShareLeave = () => {
+      const removed = easyShareManager.removePeer(socket.id);
+      if (removed.affectedSocketIds.length > 0) {
+        broadcastEasyShareUpdates(removed.affectedSocketIds);
+      }
+      for (const req of removed.cancelledRequests) {
+        if (req.fromSocketId !== socket.id) {
+          io.to(req.fromSocketId).emit('easy:request-declined', {
+            requestId: req.requestId,
+            message: 'The recipient left Easy Share.',
+          });
+        }
+        if (req.targetSocketId !== socket.id) {
+          io.to(req.targetSocketId).emit('easy:request-cancelled', {
+            requestId: req.requestId,
+          });
+        }
+      }
+    };
+
     socket.on('nearby:discover', (_payload: unknown, ack?: unknown) => {
       const rooms = roomManager.getNearbyRooms(networkHash, socket.id);
       safeAck(ack, { ok: true, rooms });
+    });
+
+    // Easy Share (Zero-Sign-In Wave-Pool Radar Discovery & Handshake)
+    socket.on('easy:announce', (rawPayload: unknown, ack?: unknown) => {
+      const parsed = EasyShareAnnounceSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(ack, {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid Easy Share announce payload.',
+        });
+        return;
+      }
+
+      const { peer, affectedSocketIds } = easyShareManager.announcePeer({
+        socketId: socket.id,
+        deviceId: parsed.data.deviceId,
+        tabInstanceId: parsed.data.tabInstanceId,
+        deviceName: parsed.data.deviceName,
+        deviceType: parsed.data.deviceType,
+        networkHash,
+        visible: parsed.data.visible,
+        waveGroup: parsed.data.waveGroup ?? null,
+      });
+
+      broadcastEasyShareUpdates(affectedSocketIds);
+      safeAck(ack, {
+        ok: true,
+        selfSocketId: socket.id,
+        waveGroup: peer.waveGroup,
+        peers: easyShareManager.getNearbyPeersFor(socket.id),
+      });
+    });
+
+    socket.on('easy:ping', (_payload: unknown, ack?: unknown) => {
+      const peers = easyShareManager.getNearbyPeersFor(socket.id);
+      safeAck(ack, { ok: true, peers });
+    });
+
+    socket.on('easy:leave', (_payload: unknown, ack?: unknown) => {
+      handleEasyShareLeave();
+      safeAck(ack, { ok: true });
+    });
+
+    socket.on('easy:send-request', (rawPayload: unknown, ack?: unknown) => {
+      const rate = roomManager.checkRateLimit(`easy:${networkHash}`);
+      if (!rate.allowed) {
+        safeAck(ack, {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message: 'Too many transfer requests. Please wait a moment.',
+        });
+        return;
+      }
+
+      const parsed = EasyShareSendRequestSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(ack, {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid transfer request.',
+        });
+        return;
+      }
+
+      const created = easyShareManager.createTransferRequest({
+        fromSocketId: socket.id,
+        targetSocketId: parsed.data.targetSocketId,
+        roomCode: parsed.data.roomCode,
+        joinToken: parsed.data.joinToken,
+        files: parsed.data.files,
+      });
+
+      if (!created.ok) {
+        safeAck(ack, { ok: false, code: created.code, message: created.message });
+        return;
+      }
+
+      io.to(created.request.targetSocketId).emit('easy:incoming-request', {
+        request: created.publicRequest,
+      });
+
+      safeAck(ack, {
+        ok: true,
+        requestId: created.request.requestId,
+        expiresAt: created.request.expiresAt,
+      });
+    });
+
+    socket.on('easy:accept-request', (rawPayload: unknown, ack?: unknown) => {
+      const parsed = EasyShareRequestActionSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(ack, { ok: false, message: 'Invalid request identifier.' });
+        return;
+      }
+
+      const accepted = easyShareManager.acceptTransferRequest(parsed.data.requestId, socket.id);
+      if (!accepted.ok) {
+        safeAck(ack, { ok: false, message: accepted.message });
+        return;
+      }
+
+      const receiverPeer = easyShareManager.getPeer(socket.id);
+      io.to(accepted.request.fromSocketId).emit('easy:request-accepted', {
+        requestId: accepted.request.requestId,
+        receiverSocketId: socket.id,
+        receiverDeviceName: receiverPeer?.deviceName || 'Nearby Device',
+      });
+
+      safeAck(ack, {
+        ok: true,
+        roomCode: accepted.request.roomCode,
+        joinToken: accepted.request.joinToken,
+        fromSocketId: accepted.request.fromSocketId,
+      });
+    });
+
+    socket.on('easy:decline-request', (rawPayload: unknown, ack?: unknown) => {
+      const parsed = EasyShareRequestActionSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(ack, { ok: false, message: 'Invalid request identifier.' });
+        return;
+      }
+
+      const declined = easyShareManager.declineTransferRequest(parsed.data.requestId, socket.id);
+      if (!declined.ok) {
+        safeAck(ack, { ok: false, message: declined.message });
+        return;
+      }
+
+      if (declined.request.fromSocketId !== socket.id) {
+        io.to(declined.request.fromSocketId).emit('easy:request-declined', {
+          requestId: declined.request.requestId,
+          message: 'Transfer request was declined.',
+        });
+      }
+      if (declined.request.targetSocketId !== socket.id) {
+        io.to(declined.request.targetSocketId).emit('easy:request-cancelled', {
+          requestId: declined.request.requestId,
+        });
+      }
+      safeAck(ack, { ok: true });
     });
 
     socket.on('room:create', (rawPayload: unknown, ack?: unknown) => {
@@ -482,6 +669,7 @@ export function attachSignalingHandlers(
 
     socket.on('disconnect', (reason) => {
       socketLog.info('Peer disconnected', { peerId: socket.id, reason });
+      handleEasyShareLeave();
       handleLeave();
     });
   });

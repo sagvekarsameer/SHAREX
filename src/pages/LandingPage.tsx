@@ -9,6 +9,7 @@ import {
   QrCode,
   ShieldCheck,
   Smartphone,
+  Waves,
   Wifi,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -146,6 +147,14 @@ export function LandingPage() {
                 <ArrowRight className="w-4 h-4" />
               </button>
 
+              <Link
+                to="/easy-share"
+                className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#CFD661]/55 border border-[#324E90]/22 text-[#1B2D5B] font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#CFD661]/75 transition-colors whitespace-nowrap"
+              >
+                <Waves className="w-4 h-4 text-[#324E90] shrink-0" />
+                <span>Easy Share Radar (No Sign-In)</span>
+              </Link>
+
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -263,6 +272,12 @@ export function LandingPage() {
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-[#4A628A]"
           >
+            <Link
+              to="/easy-share"
+              className="text-[#324E90] font-semibold hover:text-[#1B2D5B] transition-colors whitespace-nowrap shrink-0"
+            >
+              Easy Share
+            </Link>
             <a
               href="#get-app"
               className="hover:text-[#324E90] transition-colors whitespace-nowrap shrink-0"
@@ -340,6 +355,14 @@ export function LandingPage() {
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
+                <Link
+                  to="/easy-share"
+                  className="min-h-[48px] px-5 py-3 rounded-xl bg-[#CFD661]/55 border border-[#324E90]/25 text-[#1B2D5B] font-semibold text-sm inline-flex items-center gap-2 hover:bg-[#CFD661]/80 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Waves className="w-4 h-4 text-[#324E90]" />
+                  <span>Easy Share</span>
+                </Link>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -366,6 +389,14 @@ export function LandingPage() {
                   <span>{creating ? 'Creating Room...' : 'Start Sharing'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
+
+                <Link
+                  to="/easy-share"
+                  className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#CFD661]/55 border border-[#324E90]/25 text-[#1B2D5B] font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <Waves className="w-4 h-4 text-[#324E90]" />
+                  <span>Easy Share Radar (No Sign-In)</span>
+                </Link>
 
                 <div className="grid grid-cols-2 gap-3">
                   <button

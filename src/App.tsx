@@ -16,6 +16,7 @@ import { SecretChamberPage } from './pages/SecretChamberPage';
 import { AdminCmsPage } from './pages/AdminCmsPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TermsOfServicePage } from './pages/TermsOfServicePage';
+import { EasySharePage } from './pages/EasySharePage';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 
 export default function App() {
@@ -30,6 +31,7 @@ export default function App() {
                   <AppNavigationProvider>
                     <Routes>
                       <Route path="/" element={<LandingPage />} />
+                      <Route path="/easy-share" element={<EasySharePage />} />
                       <Route path="/join" element={<JoinPage />} />
                       <Route path="/join/:code" element={<JoinPage />} />
                       <Route path="/room/:code" element={<RoomDashboardPage />} />

@@ -69,6 +69,55 @@
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
+@keyframes wave-pool-ring {
+  0% {
+    transform: scale(0.18);
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.24;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes wave-pool-sweep {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wave-tap-burst {
+  0% {
+    transform: translate(-50%, -50%) scale(0.15);
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.85);
+    opacity: 0;
+  }
+}
+
+.animate-wave-pool-ring {
+  animation: wave-pool-ring 3.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-wave-pool-sweep {
+  animation: wave-pool-sweep 6.5s linear infinite;
+  will-change: transform;
+}
+
+.animate-wave-tap-burst {
+  animation: wave-tap-burst 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
